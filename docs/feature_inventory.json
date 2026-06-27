@@ -1,0 +1,441 @@
+[
+  {
+    "feature": "Authentication and account security",
+    "description": "Session-based authentication with registration, password reset, email verification, and two-factor authentication through Laravel Fortify.",
+    "status": "complete",
+    "files": [
+      "composer.json",
+      "config/auth.php",
+      "config/fortify.php",
+      "app/Providers/FortifyServiceProvider.php",
+      "resources/js/pages/auth/Login.vue",
+      "resources/js/pages/auth/Register.vue",
+      "resources/js/pages/auth/VerifyEmail.vue",
+      "resources/js/pages/auth/TwoFactorChallenge.vue"
+    ],
+    "notes": "Standard starter-kit auth is retained rather than custom-built."
+  },
+  {
+    "feature": "Active/inactive account enforcement",
+    "description": "Inactive users are blocked from logging in and are logged out if they hit authenticated routes.",
+    "status": "complete",
+    "files": [
+      "app/Providers/FortifyServiceProvider.php",
+      "app/Http/Middleware/EnsureUserIsActive.php",
+      "database/migrations/2026_03_17_040000_add_honour_board_fields_to_users_table.php"
+    ],
+    "notes": "Both login-time and middleware-level enforcement exist."
+  },
+  {
+    "feature": "Super admin role override",
+    "description": "Single-flag role model using users.is_super_admin with Gate::before global override.",
+    "status": "complete",
+    "files": [
+      "app/Providers/AppServiceProvider.php",
+      "app/Policies/UserPolicy.php",
+      "app/Policies/TemplatePolicy.php",
+      "app/Policies/ImagePolicy.php",
+      "app/Policies/SlidePolicy.php"
+    ],
+    "notes": "Important nuance: some policies look self-restricted, but super admin bypasses them globally."
+  },
+  {
+    "feature": "User management",
+    "description": "Super admin CRUD for user accounts, including organisation, active status, role flag, logo, and profile photo.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/UserController.php",
+      "app/Actions/Users/UpsertUser.php",
+      "app/Actions/Users/DeleteUser.php",
+      "app/Http/Requests/StoreUserRequest.php",
+      "app/Http/Requests/UpdateUserRequest.php",
+      "resources/js/pages/Users/Index.vue",
+      "resources/js/components/users/UserForm.vue",
+      "tests/Feature/Users/UserManagementTest.php"
+    ],
+    "notes": "Delete is hard delete for the user record; file cleanup is handled."
+  },
+  {
+    "feature": "Dashboard role-aware summaries",
+    "description": "Different dashboard metrics, quick actions, and recent activity blocks for super admins and normal users.",
+    "status": "complete",
+    "files": [
+      "app/Actions/Dashboard/BuildDashboardData.php",
+      "app/Http/Controllers/DashboardController.php",
+      "resources/js/pages/Dashboard.vue"
+    ],
+    "notes": "Uses aggregated counts from users, slides, templates, and images."
+  },
+  {
+    "feature": "Private and shared template visibility",
+    "description": "Normal users can see global templates plus their own private templates; super admins can see all.",
+    "status": "complete",
+    "files": [
+      "app/Models/Template.php",
+      "app/Policies/TemplatePolicy.php",
+      "app/Http/Controllers/TemplateController.php",
+      "tests/Feature/Templates/TemplateManagementTest.php",
+      "tests/Feature/Models/HonourBoardScopesTest.php",
+      "tests/Feature/Editor/EditorIntegrationTest.php"
+    ],
+    "notes": "Implemented via Template::visibleTo(User)."
+  },
+  {
+    "feature": "Template CRUD",
+    "description": "Create, edit, filter, paginate, and soft-delete templates with shared/private scope rules.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/TemplateController.php",
+      "app/Actions/Templates/UpsertTemplate.php",
+      "app/Actions/Templates/DeleteTemplate.php",
+      "app/Http/Requests/StoreTemplateRequest.php",
+      "app/Http/Requests/UpdateTemplateRequest.php",
+      "resources/js/pages/Templates/Index.vue",
+      "resources/js/components/templates/TemplateForm.vue"
+    ],
+    "notes": "Create/edit UX routes users into the visual editor for actual canvas authoring."
+  },
+  {
+    "feature": "Template reordering",
+    "description": "Templates can be reordered within their scope, with scope-specific drag-drop grouping and single-step move actions.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/TemplateController.php",
+      "app/Actions/Templates/ReorderTemplates.php",
+      "app/Actions/Templates/MoveTemplate.php",
+      "app/Http/Requests/ReorderTemplatesRequest.php",
+      "resources/js/pages/Templates/Index.vue",
+      "resources/js/components/ReorderCollection.vue"
+    ],
+    "notes": "Global templates reorder separately from each owner's private templates."
+  },
+  {
+    "feature": "Legacy global template seeding",
+    "description": "Imports a large set of honour board templates from JSON seed data into shared templates.",
+    "status": "complete",
+    "files": [
+      "database/seeders/HonourBoardTemplateSeeder.php",
+      "database/seeders/data/legacy-global-templates.json"
+    ],
+    "notes": "Seeder creates/updates templates using legacy_template_key and thumbnail_data."
+  },
+  {
+    "feature": "Shared image asset management",
+    "description": "Super admin-only management for shared editor images/assets with ordered library output.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/ImageController.php",
+      "app/Actions/Images/UpsertImage.php",
+      "app/Actions/Images/DeleteImage.php",
+      "app/Http/Requests/StoreImageRequest.php",
+      "app/Http/Requests/UpdateImageRequest.php",
+      "resources/js/pages/Images/Index.vue",
+      "resources/js/components/images/ImageForm.vue",
+      "tests/Feature/Images/ImageManagementTest.php"
+    ],
+    "notes": "Files are stored under images/assets on the public disk."
+  },
+  {
+    "feature": "Image library for editor",
+    "description": "Authenticated editor endpoint returning shared image assets with same-origin storage URLs.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorImageLibraryController.php",
+      "routes/web.php",
+      "tests/Feature/Editor/EditorIntegrationTest.php"
+    ],
+    "notes": "Controller intentionally returns /storage/... relative URLs to avoid CORS issues caused by APP_URL mismatches."
+  },
+  {
+    "feature": "Slide CRUD",
+    "description": "Create, edit, filter, and delete slides with ownership restrictions and optional template linkage.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/SlideController.php",
+      "app/Actions/Slides/UpsertSlide.php",
+      "app/Actions/Slides/DeleteSlide.php",
+      "app/Http/Requests/StoreSlideRequest.php",
+      "app/Http/Requests/UpdateSlideRequest.php",
+      "resources/js/pages/Slides/Index.vue",
+      "resources/js/components/slides/SlideForm.vue",
+      "tests/Feature/Slides/SlideManagementTest.php"
+    ],
+    "notes": "Inertia form handles metadata; actual artwork editing is done in the visual editor."
+  },
+  {
+    "feature": "Slide preview image uploads",
+    "description": "Slides can carry preview images uploaded manually or generated from editor canvas exports.",
+    "status": "complete",
+    "files": [
+      "app/Actions/Slides/UpsertSlide.php",
+      "app/Actions/Slides/PublishSlide.php",
+      "resources/js/components/slides/SlideForm.vue",
+      "tests/Feature/Slides/SlideManagementTest.php",
+      "tests/Feature/Editor/EditorIntegrationTest.php"
+    ],
+    "notes": "Editor-generated previews are stored as files from data URLs."
+  },
+  {
+    "feature": "Slide ordering via drag and drop",
+    "description": "Slides can be reordered per owner using native drag/drop or up/down controls.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/SlideController.php",
+      "app/Actions/Slides/ReorderSlides.php",
+      "app/Http/Requests/ReorderSlidesRequest.php",
+      "resources/js/pages/Slides/Index.vue",
+      "resources/js/components/ReorderCollection.vue",
+      "resources/js/components/ReorderList.vue"
+    ],
+    "notes": "Ordering is disabled in some filtered views to preserve stable scope semantics."
+  },
+  {
+    "feature": "Per-user slide visibility",
+    "description": "Normal users see only their own slides; super admins can see and filter all slides.",
+    "status": "complete",
+    "files": [
+      "app/Models/Slide.php",
+      "app/Http/Controllers/SlideController.php",
+      "app/Policies/SlidePolicy.php",
+      "tests/Feature/Slides/SlideManagementTest.php",
+      "tests/Feature/Models/HonourBoardScopesTest.php"
+    ],
+    "notes": "Implemented by Slide::visibleTo(User) plus super admin Gate override."
+  },
+  {
+    "feature": "Public presentation link per user",
+    "description": "Each user has a generated presentation_slug used for guest-accessible presentation viewer URLs.",
+    "status": "complete",
+    "files": [
+      "database/migrations/2026_03_23_120000_add_presentation_slug_to_users_table.php",
+      "app/Models/User.php",
+      "app/Actions/Users/EnsurePresentationSlug.php",
+      "app/Http/Controllers/SlideController.php",
+      "app/Http/Controllers/PresentationController.php"
+    ],
+    "notes": "Slide index includes copy-to-clipboard support for this URL."
+  },
+  {
+    "feature": "Presentation controller / tablet view",
+    "description": "Fullscreen-friendly controller for selecting the live slide from a tablet-like interface.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/PresentationController.php",
+      "resources/js/pages/Presentation/Controller.vue"
+    ],
+    "notes": "Includes fullscreen re-entry and mobile keyboard/visualViewport handling."
+  },
+  {
+    "feature": "Public presentation viewer",
+    "description": "Guest-facing fullscreen viewer that renders the active slide and keeps itself in sync with presentation session state.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/PresentationController.php",
+      "resources/js/pages/Presentation/Viewer.vue",
+      "resources/js/components/presentation/PresentationCanvas.vue",
+      "tests/Feature/Presentation/PublicPresentationViewerTest.php"
+    ],
+    "notes": "Viewer is public, but scoped to a user's slides via presentation_slug route model binding."
+  },
+  {
+    "feature": "Presentation state persistence",
+    "description": "DB-backed active slide and selected view state per user and per project key.",
+    "status": "complete",
+    "files": [
+      "database/migrations/2026_03_18_120000_create_presentation_sessions_table.php",
+      "app/Models/PresentationSession.php",
+      "app/Actions/Presentations/ResolvePresentationSession.php",
+      "app/Actions/Presentations/UpdatePresentationSession.php",
+      "app/Actions/Presentations/BuildPresentationState.php"
+    ],
+    "notes": "State is keyed by user_id + project_key."
+  },
+  {
+    "feature": "Polling-based presentation sync",
+    "description": "Controller and viewer poll JSON state endpoints every 2500 ms to stay synchronized.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/PresentationController.php",
+      "resources/js/pages/Presentation/Viewer.vue",
+      "resources/js/pages/Presentation/Controller.vue"
+    ],
+    "notes": "This is near-realtime but not websocket-based realtime."
+  },
+  {
+    "feature": "Autoplay / slide duration playback",
+    "description": "Viewer auto-advances slides based on each slide's duration and writes the new active slide back to the shared presentation session.",
+    "status": "complete",
+    "files": [
+      "resources/js/pages/Presentation/Viewer.vue",
+      "app/Actions/Presentations/BuildPresentationState.php",
+      "app/Models/Slide.php"
+    ],
+    "notes": "Timer is client-side only; there is no server-driven scheduler."
+  },
+  {
+    "feature": "Presentation rendering from Fabric payloads",
+    "description": "Guest viewer and presentation mode render slide Fabric JSON through a StaticCanvas rather than reusing the editor runtime.",
+    "status": "complete",
+    "files": [
+      "resources/js/components/presentation/PresentationCanvas.vue",
+      "resources/js/lib/fabric.ts"
+    ],
+    "notes": "Canvas is read-only and strips editor-only background fields before rendering."
+  },
+  {
+    "feature": "Per-object presentation animations",
+    "description": "Saved Fabric objects can carry editorAnimation metadata that is replayed in presentation mode.",
+    "status": "complete",
+    "files": [
+      "public/assets/editor/script.js",
+      "resources/js/components/presentation/PresentationCanvas.vue"
+    ],
+    "notes": "Supported presets include fade, slide, zoom, pop, rotate, bounce, pulse, wiggle, float, and flip-in."
+  },
+  {
+    "feature": "Visual editor integration shell",
+    "description": "Inertia page mounts a legacy-style Fabric.js editor UI loaded from public assets.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorWorkspaceController.php",
+      "resources/js/pages/Editor/Index.vue",
+      "resources/js/components/editor/EditorWorkspace.vue",
+      "resources/js/components/editor/editorMarkup.ts",
+      "public/assets/editor/script.js",
+      "public/assets/editor/style.css"
+    ],
+    "notes": "This is the central implementation detail for future editor work."
+  },
+  {
+    "feature": "Editor template library loading",
+    "description": "Editor fetches visible templates and loads full Fabric JSON into the canvas.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorTemplateLibraryController.php",
+      "public/assets/editor/script.js",
+      "tests/Feature/Editor/EditorIntegrationTest.php"
+    ],
+    "notes": "Library includes both seeded/generated templates and DB-saved templates."
+  },
+  {
+    "feature": "Editor image insertion and stock/shared asset browsing",
+    "description": "Editor supports local uploads and browsing ordered shared assets inside its image panel.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorImageLibraryController.php",
+      "public/assets/editor/script.js",
+      "resources/views/editor/workspace.blade.php"
+    ],
+    "notes": "Image panel also includes crop preview and basic image adjustments."
+  },
+  {
+    "feature": "Editor publish slide workflow",
+    "description": "Editor publishes slides by sending Fabric JSON and preview image data to Laravel endpoints.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorPublishController.php",
+      "app/Actions/Slides/PublishSlide.php",
+      "app/Http/Requests/PublishSlideRequest.php",
+      "public/assets/editor/script.js",
+      "tests/Feature/Editor/EditorIntegrationTest.php"
+    ],
+    "notes": "Supports both create and update modes."
+  },
+  {
+    "feature": "Editor publish template workflow",
+    "description": "Editor saves templates by sending Fabric JSON and generated thumbnail data to Laravel endpoints.",
+    "status": "complete",
+    "files": [
+      "app/Http/Controllers/Editor/EditorTemplatePublishController.php",
+      "app/Actions/Templates/PublishTemplate.php",
+      "app/Http/Requests/PublishTemplateRequest.php",
+      "public/assets/editor/script.js"
+    ],
+    "notes": "Templates keep JSON payloads in DB and may keep thumbnails as data URLs."
+  },
+  {
+    "feature": "Editor orientation and canvas ratio switching",
+    "description": "Editor includes toolbar controls for switching orientation and frame ratios.",
+    "status": "complete",
+    "files": [
+      "resources/views/editor/workspace.blade.php",
+      "resources/js/components/editor/editorMarkup.ts",
+      "public/assets/editor/script.js"
+    ],
+    "notes": "Payload width/height are consumed later by PresentationCanvas."
+  },
+  {
+    "feature": "Editor export utilities",
+    "description": "Editor script includes export and preview generation logic using canvas.toDataURL and animation-aware rendering.",
+    "status": "partial",
+    "files": [
+      "public/assets/editor/script.js"
+    ],
+    "notes": "Publish preview generation is confirmed; broader export surface exists in code but was not fully exercised in tests."
+  },
+  {
+    "feature": "Template duplication",
+    "description": "Potential ability to derive a new slide or design from an existing template by loading its Fabric payload into the editor.",
+    "status": "inferred",
+    "files": [
+      "app/Http/Controllers/Editor/EditorWorkspaceController.php",
+      "public/assets/editor/script.js",
+      "resources/js/pages/Templates/Create.vue"
+    ],
+    "notes": "Direct duplicate-template CRUD action was not found, but template reuse as a starting point is clearly implemented."
+  },
+  {
+    "feature": "Multiple presentation projects via project key",
+    "description": "Presentation state can be partitioned by a project query parameter rather than only one default session.",
+    "status": "partial",
+    "files": [
+      "app/Http/Controllers/PresentationController.php",
+      "app/Actions/Presentations/ResolvePresentationSession.php",
+      "database/migrations/2026_03_18_120000_create_presentation_sessions_table.php"
+    ],
+    "notes": "Backend fully supports project_key; front-end UX for managing multiple projects appears minimal."
+  },
+  {
+    "feature": "Modern vs traditional presentation view styles",
+    "description": "Presentation session stores a selected_view that changes viewer shell styling.",
+    "status": "partial",
+    "files": [
+      "app/Http/Requests/UpdatePresentationSessionRequest.php",
+      "app/Actions/Presentations/UpdatePresentationSession.php",
+      "resources/js/components/presentation/PresentationCanvas.vue",
+      "resources/js/pages/Presentation/Viewer.vue"
+    ],
+    "notes": "Persisted and rendered, but not strongly surfaced in current controller UX."
+  },
+  {
+    "feature": "Realtime sync via websockets/broadcasting",
+    "description": "Push-based live updates using Laravel broadcasting or similar.",
+    "status": "inferred",
+    "files": [
+      "config/queue.php",
+      "config/app.php"
+    ],
+    "notes": "Not implemented. No events, channels, Echo, Reverb, or websocket packages are present."
+  },
+  {
+    "feature": "3D preview",
+    "description": "Mapping honour board designs onto a 3D model or live 3D viewer.",
+    "status": "inferred",
+    "files": [
+      "resources/js/components/presentation/PresentationCanvas.vue",
+      "public/assets/editor/script.js"
+    ],
+    "notes": "Not implemented. Existing preview/export logic would support a future texture-based 3D preview."
+  },
+  {
+    "feature": "AI-assisted layout generation",
+    "description": "Generate starting templates or auto-fit board layouts from prompts or structured inputs.",
+    "status": "inferred",
+    "files": [
+      "app/Http/Controllers/Editor/EditorTemplatePublishController.php",
+      "app/Actions/Templates/PublishTemplate.php",
+      "public/assets/editor/script.js"
+    ],
+    "notes": "Not implemented. Current Fabric JSON workflow is a plausible output target for future AI features."
+  }
+]

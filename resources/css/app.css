@@ -1,0 +1,608 @@
+@import 'tailwindcss';
+
+@import 'tw-animate-css';
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-sans:
+        Instrument Sans, ui-sans-serif, system-ui, sans-serif,
+        'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+        'Noto Color Emoji';
+
+    --radius-lg: var(--radius);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-sm: calc(var(--radius) - 4px);
+
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+
+    --color-sidebar: var(--sidebar-background);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+}
+
+/*
+  The default border color has changed to `currentColor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+    *,
+    ::after,
+    ::before,
+    ::backdrop,
+    ::file-selector-button {
+        border-color: var(--color-gray-200, currentColor);
+    }
+}
+
+@layer utilities {
+    body,
+    html {
+        --font-sans:
+            'Instrument Sans', ui-sans-serif, system-ui, sans-serif,
+            'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+            'Noto Color Emoji';
+    }
+}
+
+:root {
+    --background: hsl(138 65% 98%);
+    --foreground: hsl(157 31% 14%);
+    --card: hsl(0 0% 100%);
+    --card-foreground: hsl(157 31% 14%);
+    --popover: hsl(0 0% 100%);
+    --popover-foreground: hsl(157 31% 14%);
+    --primary: hsl(157 49% 54%);
+    --primary-foreground: hsl(0 0% 100%);
+    --secondary: hsl(118 83% 86%);
+    --secondary-foreground: hsl(157 33% 20%);
+    --muted: hsl(124 70% 95%);
+    --muted-foreground: hsl(154 16% 37%);
+    --accent: hsl(135 82% 92%);
+    --accent-foreground: hsl(157 33% 20%);
+    --destructive: hsl(0 84.2% 60.2%);
+    --destructive-foreground: hsl(0 0% 98%);
+    --border: hsl(149 34% 83%);
+    --input: hsl(148 37% 84%);
+    --ring: hsl(157 49% 54%);
+    --chart-1: hsl(157 49% 54%);
+    --chart-2: hsl(136 66% 72%);
+    --chart-3: hsl(171 45% 41%);
+    --chart-4: hsl(96 62% 69%);
+    --chart-5: hsl(40 82% 62%);
+    --radius: 0.75rem;
+    --sidebar-background: hsl(126 88% 95%);
+    --sidebar-foreground: hsl(157 31% 14%);
+    --sidebar-primary: hsl(157 49% 54%);
+    --sidebar-primary-foreground: hsl(0 0% 100%);
+    --sidebar-accent: hsl(135 79% 90%);
+    --sidebar-accent-foreground: hsl(157 33% 20%);
+    --sidebar-border: hsl(149 34% 83%);
+    --sidebar-ring: hsl(157 49% 54%);
+    --sidebar: hsl(126 88% 95%);
+    --brand-gradient: linear-gradient(
+        75deg,
+        color-mix(in srgb, var(--secondary) 88%, white),
+        var(--primary)
+    );
+    --brand-surface: linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--secondary) 38%, transparent),
+        color-mix(in srgb, var(--card) 96%, transparent) 42%,
+        var(--card)
+    );
+    --brand-surface-strong: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--secondary) 64%, transparent),
+        color-mix(in srgb, var(--primary) 22%, transparent) 52%,
+        var(--card)
+    );
+    --brand-page:
+        radial-gradient(
+            circle at top left,
+            color-mix(in srgb, var(--primary) 18%, transparent),
+            transparent 34%
+        ),
+        radial-gradient(
+            circle at top right,
+            color-mix(in srgb, var(--secondary) 28%, transparent),
+            transparent 28%
+        ),
+        linear-gradient(
+            180deg,
+            var(--background),
+            color-mix(in srgb, var(--card) 76%, var(--background))
+        );
+    --brand-bar-color: color-mix(in srgb, var(--primary) 30%, transparent);
+    --brand-bar-surface: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--secondary) 24%, transparent),
+        color-mix(in srgb, var(--card) 78%, transparent) 34%,
+        color-mix(in srgb, var(--primary) 14%, transparent)
+    );
+    --brand-sidebar-surface: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--sidebar-accent) 42%, transparent),
+        color-mix(in srgb, var(--sidebar-background) 92%, transparent) 18%,
+        color-mix(
+            in srgb,
+            var(--sidebar-primary) 12%,
+            var(--sidebar-background)
+        )
+    );
+    --shell-padding: 1.5rem;
+    --shell-gap: 1.25rem;
+    --nav-item-height: 3rem;
+    --content-section-gap: 1.5rem;
+}
+
+.dark {
+    --background: hsl(156 32% 9%);
+    --foreground: hsl(132 53% 95%);
+    --card: hsl(156 29% 11%);
+    --card-foreground: hsl(132 53% 95%);
+    --popover: hsl(156 29% 11%);
+    --popover-foreground: hsl(132 53% 95%);
+    --primary: hsl(136 66% 72%);
+    --primary-foreground: hsl(156 37% 11%);
+    --secondary: hsl(156 23% 18%);
+    --secondary-foreground: hsl(132 53% 95%);
+    --muted: hsl(157 21% 16%);
+    --muted-foreground: hsl(143 18% 72%);
+    --accent: hsl(157 24% 21%);
+    --accent-foreground: hsl(132 53% 95%);
+    --destructive: hsl(0 84% 60%);
+    --destructive-foreground: hsl(0 0% 98%);
+    --border: hsl(155 20% 24%);
+    --input: hsl(156 22% 21%);
+    --ring: hsl(136 66% 72%);
+    --chart-1: hsl(136 66% 72%);
+    --chart-2: hsl(157 49% 54%);
+    --chart-3: hsl(96 62% 69%);
+    --chart-4: hsl(40 82% 62%);
+    --chart-5: hsl(186 54% 60%);
+    --sidebar-background: hsl(157 34% 10%);
+    --sidebar-foreground: hsl(132 53% 95%);
+    --sidebar-primary: hsl(136 66% 72%);
+    --sidebar-primary-foreground: hsl(156 37% 11%);
+    --sidebar-accent: hsl(157 24% 18%);
+    --sidebar-accent-foreground: hsl(132 53% 95%);
+    --sidebar-border: hsl(155 20% 24%);
+    --sidebar-ring: hsl(136 66% 72%);
+    --sidebar: hsl(157 34% 10%);
+    --brand-surface: linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--secondary) 20%, transparent),
+        color-mix(in srgb, var(--card) 96%, transparent) 42%,
+        var(--card)
+    );
+    --brand-surface-strong: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--secondary) 24%, transparent),
+        color-mix(in srgb, var(--primary) 20%, transparent) 45%,
+        var(--card)
+    );
+    --brand-page:
+        radial-gradient(
+            circle at top left,
+            color-mix(in srgb, var(--primary) 18%, transparent),
+            transparent 34%
+        ),
+        radial-gradient(
+            circle at top right,
+            color-mix(in srgb, var(--secondary) 14%, transparent),
+            transparent 24%
+        ),
+        linear-gradient(180deg, var(--background), var(--card));
+    --brand-bar-color: color-mix(in srgb, var(--primary) 24%, transparent);
+    --brand-bar-surface: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--primary) 16%, transparent),
+        color-mix(in srgb, var(--card) 84%, transparent) 35%,
+        color-mix(in srgb, var(--secondary) 10%, transparent)
+    );
+    --brand-sidebar-surface: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--sidebar-primary) 14%, transparent),
+        color-mix(in srgb, var(--sidebar-background) 96%, transparent) 16%,
+        var(--sidebar-background)
+    );
+}
+
+[data-layout-density='compact'] {
+    --shell-padding: 1rem;
+    --shell-gap: 0.85rem;
+    --nav-item-height: 2.55rem;
+    --content-section-gap: 1rem;
+}
+
+[data-layout-density='spacious'] {
+    --shell-padding: 2rem;
+    --shell-gap: 1.75rem;
+    --nav-item-height: 3.45rem;
+    --content-section-gap: 2rem;
+}
+
+@layer base {
+    * {
+        @apply border-border outline-ring/50;
+    }
+    html {
+        font-size: 16.5px;
+    }
+    body {
+        @apply bg-background text-foreground antialiased;
+        background-image: var(--brand-page);
+        background-attachment: fixed;
+        line-height: 1.55;
+    }
+}
+
+@layer components {
+    .brand-app-shell {
+        background-image: var(--brand-page);
+        background-attachment: fixed;
+    }
+
+    .brand-shell-section {
+        @apply mx-auto w-full max-w-[1700px];
+    }
+
+    .brand-surface {
+        @apply rounded-[1.6rem] border shadow-sm backdrop-blur-sm;
+        background: var(--brand-surface);
+        border-color: color-mix(in srgb, var(--border) 80%, transparent);
+        box-shadow: 0 18px 45px -28px rgba(27, 78, 60, 0.35);
+    }
+
+    .brand-surface-strong {
+        @apply rounded-[1.75rem] border shadow-sm backdrop-blur-sm;
+        background: var(--brand-surface-strong);
+        border-color: color-mix(in srgb, var(--border) 85%, transparent);
+        box-shadow: 0 24px 52px -30px rgba(27, 78, 60, 0.42);
+    }
+
+    .brand-subtle {
+        @apply rounded-2xl border;
+        background-color: color-mix(in srgb, var(--muted) 55%, transparent);
+        border-color: color-mix(in srgb, var(--border) 70%, transparent);
+    }
+
+    .brand-select,
+    .brand-textarea {
+        @apply rounded-md border border-input bg-transparent text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50;
+        background-color: color-mix(
+            in srgb,
+            var(--background) 50%,
+            transparent
+        );
+    }
+
+    .brand-tab-strip {
+        @apply inline-flex flex-wrap gap-2 rounded-2xl border p-1;
+        background-color: color-mix(in srgb, var(--card) 78%, transparent);
+        border-color: color-mix(in srgb, var(--border) 78%, transparent);
+    }
+
+    .brand-tab {
+        @apply rounded-xl px-4 py-2.5 text-sm font-medium transition;
+    }
+
+    .brand-tab-active {
+        background: linear-gradient(
+            90deg,
+            color-mix(in srgb, var(--secondary) 72%, transparent),
+            color-mix(in srgb, var(--primary) 24%, transparent)
+        );
+        color: var(--foreground);
+        box-shadow: inset 0 0 0 1px
+            color-mix(in srgb, var(--primary) 22%, transparent);
+    }
+
+    .brand-tab-inactive {
+        @apply text-muted-foreground hover:text-foreground;
+        background-color: transparent;
+    }
+
+    .brand-switch {
+        @apply relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors;
+        background-color: color-mix(in srgb, var(--muted) 78%, transparent);
+    }
+
+    .brand-switch::after {
+        content: '';
+        width: 1.15rem;
+        height: 1.15rem;
+        border-radius: 9999px;
+        background: white;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+        transform: translateX(0.2rem);
+        transition: transform 160ms ease;
+    }
+
+    input:checked + .brand-switch {
+        background: linear-gradient(90deg, var(--secondary), var(--primary));
+    }
+
+    input:checked + .brand-switch::after {
+        transform: translateX(1.55rem);
+    }
+
+    input:focus-visible + .brand-switch {
+        outline: 3px solid color-mix(in srgb, var(--ring) 35%, transparent);
+        outline-offset: 2px;
+    }
+
+    input:disabled + .brand-switch {
+        @apply cursor-not-allowed opacity-60;
+    }
+
+    .brand-range {
+        width: 100%;
+        appearance: none;
+        background: transparent;
+    }
+
+    .brand-range::-webkit-slider-runnable-track {
+        height: 0.5rem;
+        border-radius: 9999px;
+        background: linear-gradient(
+            90deg,
+            var(--secondary),
+            color-mix(in srgb, var(--primary) 66%, transparent)
+        );
+    }
+
+    .brand-range::-webkit-slider-thumb {
+        appearance: none;
+        width: 1.1rem;
+        height: 1.1rem;
+        margin-top: -0.18rem;
+        border-radius: 9999px;
+        border: 2px solid white;
+        background: var(--primary);
+        box-shadow: 0 4px 12px rgba(27, 78, 60, 0.22);
+    }
+
+    .brand-range::-moz-range-track {
+        height: 0.5rem;
+        border-radius: 9999px;
+        background: linear-gradient(
+            90deg,
+            var(--secondary),
+            color-mix(in srgb, var(--primary) 66%, transparent)
+        );
+    }
+
+    .brand-range::-moz-range-thumb {
+        width: 1.1rem;
+        height: 1.1rem;
+        border: 2px solid white;
+        border-radius: 9999px;
+        background: var(--primary);
+        box-shadow: 0 4px 12px rgba(27, 78, 60, 0.22);
+    }
+
+    .brand-range:focus-visible {
+        outline: none;
+    }
+
+    .brand-select {
+        @apply h-9 px-3;
+    }
+
+    .brand-textarea {
+        @apply px-3 py-2;
+    }
+
+    .brand-table {
+        @apply overflow-hidden rounded-xl border;
+        border-color: color-mix(in srgb, var(--border) 70%, transparent);
+        background: color-mix(in srgb, var(--card) 55%, transparent);
+    }
+
+    .brand-table-head {
+        background-color: color-mix(in srgb, var(--muted) 45%, transparent);
+    }
+
+    .brand-table-body {
+        background-color: color-mix(in srgb, var(--card) 68%, transparent);
+    }
+
+    .brand-shell-bar {
+        background: var(--brand-bar-surface);
+        border-color: var(--brand-bar-color);
+    }
+
+    .brand-sidebar-group-label {
+        @apply px-3 text-[0.72rem] font-semibold tracking-[0.24em] uppercase;
+        color: color-mix(in srgb, var(--sidebar-foreground) 64%, transparent);
+    }
+
+    .brand-sidebar-item {
+        @apply rounded-2xl px-3 py-3 text-[0.97rem] font-medium tracking-[-0.01em] transition-all duration-200;
+    }
+
+    .brand-sidebar-item[data-active='true'] {
+        background: linear-gradient(
+            135deg,
+            color-mix(in srgb, var(--sidebar-primary) 20%, transparent),
+            color-mix(in srgb, var(--sidebar-accent) 68%, transparent)
+        );
+        box-shadow: inset 0 0 0 1px
+            color-mix(in srgb, var(--sidebar-primary) 30%, transparent);
+    }
+
+    .dark .brand-sidebar-item[data-active='true'] {
+        background: linear-gradient(
+            135deg,
+            color-mix(in srgb, var(--sidebar-primary) 18%, transparent),
+            color-mix(in srgb, var(--sidebar-accent) 36%, transparent)
+        );
+    }
+
+    .brand-toolbar-button {
+        @apply h-11 rounded-2xl px-4 text-sm font-medium;
+    }
+
+    .brand-dashboard-grid {
+        @apply gap-5 xl:gap-6;
+    }
+
+    [data-slot='separator'],
+    [data-slot='sidebar-separator'] {
+        background-color: var(--brand-bar-color) !important;
+    }
+
+    [data-slot='sidebar'][data-mobile='true'],
+    [data-sidebar='sidebar'] {
+        background: var(--brand-sidebar-surface);
+        border-color: var(--brand-bar-color);
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] {
+        width: min(20rem, calc(100vw - 1rem));
+        border-right: 1px solid
+            color-mix(in srgb, var(--primary) 38%, transparent);
+        box-shadow: 0 24px 70px -28px rgba(27, 78, 60, 0.42);
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] [data-sidebar='header'] {
+        padding: 1rem 1rem 0.75rem;
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] [data-sidebar='content'] {
+        padding-inline: 0.6rem;
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] [data-sidebar='footer'] {
+        padding: 0.85rem 1rem 1rem;
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] .brand-sidebar-item {
+        min-height: 3.45rem;
+        border-radius: 1.1rem;
+        font-size: 1rem;
+    }
+
+    [data-slot='sidebar'][data-mobile='true'] .brand-sidebar-group-label {
+        padding-inline: 0.6rem;
+    }
+
+    [data-slot='sidebar-rail']::after {
+        background-color: var(--brand-bar-color);
+    }
+}
+
+/* =========================
+   THEME SCROLLBARS + BARS
+   ========================= */
+
+/* Global scrollbar (Chrome, Edge, Safari) */
+*::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+    background: color-mix(in srgb, var(--background) 80%, transparent);
+}
+
+*::-webkit-scrollbar-thumb {
+    background: var(--primary);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--primary) 85%, white);
+}
+
+/* Firefox */
+* {
+    scrollbar-color: var(--primary) transparent;
+    scrollbar-width: thin;
+}
+
+/* Horizontal & vertical separators / lines */
+hr,
+[data-slot='separator'],
+[data-slot='sidebar-separator'],
+.border,
+.divide-x > :not([hidden]) ~ :not([hidden]),
+.divide-y > :not([hidden]) ~ :not([hidden]) {
+    border-color: var(--primary) !important;
+}
+
+/* Custom thin bars (like dividers, rails, etc.) */
+[data-slot='sidebar-rail']::after,
+.brand-shell-bar,
+.brand-table,
+.brand-subtle {
+    border-color: var(--primary) !important;
+}
+
+/* Optional: progress-like bars */
+progress::-webkit-progress-value {
+    background: var(--primary);
+}
+
+progress::-moz-progress-bar {
+    background: var(--primary);
+}
+
+@media (max-width: 768px) {
+    html {
+        font-size: 16px;
+    }
+
+    .brand-surface,
+    .brand-surface-strong {
+        border-radius: 1.25rem;
+    }
+}
