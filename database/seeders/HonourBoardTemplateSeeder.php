@@ -2,14 +2,22 @@
 
 namespace Database\Seeders;
 
+use App\Models\Category;
 use App\Models\Template;
 use App\Models\User;
+use App\Support\Templates\TemplateVariantData;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Process;
 
 class HonourBoardTemplateSeeder extends Seeder
 {
+    public function __construct(
+        protected TemplateVariantData $templateVariantData,
+    ) {
+    }
+
     public function run(): void
     {
         $superAdmin = User::query()->find(1);
@@ -46,6 +54,9 @@ class HonourBoardTemplateSeeder extends Seeder
         /** @var array{templates: array<int, array<string, mixed>>} $payload */
         $payload = json_decode($process->output(), true, 512, JSON_THROW_ON_ERROR);
         $templates = $payload['templates'] ?? [];
+        $honourBoardCategoryId = Category::query()
+            ->where('slug', 'honour-boards')
+            ->value('id');
 
         Template::query()
             ->where(function ($query): void {
@@ -60,36 +71,60 @@ class HonourBoardTemplateSeeder extends Seeder
 
         foreach ($templates as $index => $template) {
             foreach ($this->expandTemplateSizeVariants($template) as $variantIndex => $variant) {
+                $attributes = array_merge($variant, [
+                    'deleted_at' => null,
+                    'user_id' => null,
+                    'created_by_user_id' => $superAdmin->id,
+                    'category_id' => $honourBoardCategoryId,
+                    'is_global' => true,
+                    'order_column' => ($index * 100) + $variantIndex + 1,
+                ]);
+
                 $variants[] = [
                     'match' => [
                         'legacy_template_key' => $variant['legacy_template_key'],
                     ],
-                    'attributes' => [
-                        'deleted_at' => null,
-                        'user_id' => null,
-                        'created_by_user_id' => $superAdmin->id,
-                        'name' => $variant['name'],
-                        'description' => $variant['description'],
-                        'thumbnail_data' => $variant['thumbnail_data'],
-                        'template_payload' => $variant['template_payload'],
-                        'pricing_data' => $variant['pricing_data'],
-                        'board_type_key' => $variant['board_type_key'],
-                        'board_style_key' => $variant['board_style_key'],
-                        'board_size_key' => $variant['board_size_key'],
-                        'default_finish_key' => $variant['default_finish_key'],
-                        'legacy_template_key' => $variant['legacy_template_key'],
-                        'is_global' => true,
-                        'order_column' => ($index * 100) + $variantIndex + 1,
-                    ],
+                    'attributes' => $attributes,
                 ];
             }
         }
 
+        $variantKeys = collect($variants)
+            ->pluck('match.legacy_template_key')
+            ->filter()
+            ->values()
+            ->all();
+
+        Template::withTrashed()
+            ->where('legacy_template_key', 'like', 'honour-board:%')
+            ->when(
+                $variantKeys !== [],
+                fn ($query) => $query->whereNotIn('legacy_template_key', $variantKeys),
+            )
+            ->forceDelete();
+
         foreach ($variants as $variant) {
-            Template::withTrashed()->updateOrCreate(
+            $attributes = $variant['attributes'];
+
+            $template = Template::withTrashed()->updateOrCreate(
                 $variant['match'],
-                $variant['attributes'],
+                $attributes,
             );
+
+            DB::table('templates')
+                ->where('id', $template->id)
+                ->update([
+                    'width_mm' => $attributes['width_mm'],
+                    'height_mm' => $attributes['height_mm'],
+                    'variant_size_key' => $attributes['variant_size_key'],
+                    'variant_size_label' => $attributes['variant_size_label'],
+                    'board_size_key' => $attributes['board_size_key'],
+                    'category_id' => $attributes['category_id'],
+                    'price' => $attributes['price'],
+                    'price_on_application' => $attributes['price_on_application'],
+                    'default_finish_key' => $attributes['default_finish_key'],
+                    'pricing_data' => json_encode($attributes['pricing_data'], JSON_UNESCAPED_UNICODE),
+                ]);
         }
     }
 
@@ -103,45 +138,32 @@ class HonourBoardTemplateSeeder extends Seeder
         $boardStyleKey = (string) ($template['board_style_key'] ?? '');
         $defaultFinishKey = (string) ($template['default_finish_key'] ?? '');
         $pricingData = is_array($template['pricing_data'] ?? null) ? $template['pricing_data'] : [];
-        $sizes = $this->extractSizesForTemplate($pricingData, $defaultFinishKey);
+        $finishVariantMaps = $this->extractFinishVariantMaps($pricingData, $defaultFinishKey);
 
-        if ($boardTypeKey === '' || $boardStyleKey === '' || $sizes === []) {
+        if ($boardTypeKey === '' || $boardStyleKey === '' || $finishVariantMaps === []) {
             return [];
         }
 
         $expanded = [];
 
-        foreach ($sizes as $sizeKey => $sizeMeta) {
-            $normalizedSizeKey = trim((string) $sizeKey);
+        foreach ($finishVariantMaps as $finishKey => $sizes) {
+            foreach ($sizes as $sizeKey => $sizeMeta) {
+                $normalizedSizeKey = trim((string) $sizeKey);
 
-            if ($normalizedSizeKey === '') {
-                continue;
-            }
+                if ($normalizedSizeKey === '') {
+                    continue;
+                }
 
-            $variantPricingData = $pricingData;
-            $variantPricingData['default_size'] = $normalizedSizeKey;
-
-            $expanded[] = [
-                'legacy_template_key' => sprintf(
-                    'honour-board:%s:%s:%s',
+                $expanded[] = $this->buildVariantRecord(
+                    $template,
+                    $pricingData,
                     $boardTypeKey,
                     $boardStyleKey,
+                    $finishKey,
                     $normalizedSizeKey,
-                ),
-                'name' => (string) ($template['name'] ?? 'Honour Board'),
-                'description' => $this->describeVariant(
-                    (string) ($template['description'] ?? ''),
-                    $normalizedSizeKey,
-                    $sizeMeta,
-                ),
-                'thumbnail_data' => $template['thumbnail_data'] ?? null,
-                'template_payload' => $template['template_payload'] ?? null,
-                'pricing_data' => $variantPricingData,
-                'board_type_key' => $boardTypeKey,
-                'board_style_key' => $boardStyleKey,
-                'board_size_key' => $normalizedSizeKey,
-                'default_finish_key' => $defaultFinishKey !== '' ? $defaultFinishKey : null,
-            ];
+                    is_array($sizeMeta) ? $sizeMeta : [],
+                );
+            }
         }
 
         return $expanded;
@@ -149,32 +171,141 @@ class HonourBoardTemplateSeeder extends Seeder
 
     /**
      * @param  array<string, mixed>  $pricingData
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, array<string, mixed>>>
      */
-    protected function extractSizesForTemplate(array $pricingData, string $finishKey = ''): array
+    protected function extractFinishVariantMaps(array $pricingData, string $defaultFinishKey = ''): array
     {
-        $sizes = $pricingData['sizes'] ?? null;
-
-        if (is_array($sizes) && $sizes !== []) {
-            return $sizes;
-        }
-
         $sizesByFinish = $pricingData['sizes_by_finish'] ?? null;
-        if (! is_array($sizesByFinish) || $sizesByFinish === []) {
-            return [];
+
+        if (is_array($sizesByFinish) && $sizesByFinish !== []) {
+            return collect($sizesByFinish)
+                ->mapWithKeys(function (mixed $sizes, mixed $finishKey): array {
+                    return is_array($sizes)
+                        ? [(string) $finishKey => $sizes]
+                        : [];
+                })
+                ->all();
         }
 
-        if ($finishKey !== '' && isset($sizesByFinish[$finishKey]) && is_array($sizesByFinish[$finishKey])) {
-            return $sizesByFinish[$finishKey];
-        }
-
-        foreach ($sizesByFinish as $sizesByFinishEntry) {
-            if (is_array($sizesByFinishEntry) && $sizesByFinishEntry !== []) {
-                return $sizesByFinishEntry;
-            }
+        $sizes = $pricingData['sizes'] ?? null;
+        if (is_array($sizes) && $sizes !== []) {
+            return [
+                $defaultFinishKey => $sizes,
+            ];
         }
 
         return [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $template
+     * @param  array<string, mixed>  $pricingData
+     * @param  array<string, mixed>  $sizeMeta
+     * @return array<string, mixed>
+     */
+    protected function buildVariantRecord(
+        array $template,
+        array $pricingData,
+        string $boardTypeKey,
+        string $boardStyleKey,
+        string $finishKey,
+        string $sizeKey,
+        array $sizeMeta,
+    ): array {
+        [$widthMm, $heightMm] = $this->parseSizeKey($sizeKey);
+        $canonicalPricing = $this->canonicalVariantPricing(
+            $boardTypeKey,
+            $boardStyleKey,
+            $sizeKey,
+            $finishKey,
+        );
+        $priceSource = $canonicalPricing['price'] ?? ($sizeMeta['price'] ?? null);
+        $priceOnApplication = array_key_exists('price_on_application', $canonicalPricing)
+            ? (bool) $canonicalPricing['price_on_application']
+            : strtoupper((string) $priceSource) === 'POA';
+        $price = $priceOnApplication
+            ? null
+            : (is_numeric($priceSource) ? round((float) $priceSource, 2) : null);
+        $finishKey = (string) ($canonicalPricing['default_finish_key'] ?? $finishKey);
+        $label = $this->templateVariantData->buildVariantSizeLabel($widthMm, $heightMm) ?? $this->describeVariant('', $sizeKey, $sizeMeta);
+        $variantPricingData = array_filter([
+            'included' => $pricingData['included'] ?? [],
+            'extras' => $pricingData['extras'] ?? [],
+            'finishes' => $pricingData['finishes'] ?? [],
+            'width_mm' => $widthMm,
+            'height_mm' => $heightMm,
+            'variant_size_key' => $sizeKey,
+            'variant_size_label' => $label,
+            'default_size' => $sizeKey,
+            'price' => $price,
+            'price_on_application' => $priceOnApplication,
+            'sizes' => [
+                $sizeKey => [
+                    'label' => $label,
+                    'price' => $priceOnApplication ? 'POA' : $price,
+                ],
+            ],
+        ], static fn (mixed $value): bool => $value !== null);
+
+        return [
+            'legacy_template_key' => sprintf(
+                'honour-board:%s:%s:%s:%s',
+                $boardTypeKey,
+                $boardStyleKey,
+                $finishKey !== '' ? $finishKey : 'default',
+                $sizeKey,
+            ),
+            'name' => (string) ($template['name'] ?? 'Honour Board'),
+            'description' => $this->describeVariant(
+                (string) ($template['description'] ?? ''),
+                $sizeKey,
+                $sizeMeta,
+            ),
+            'thumbnail_data' => $template['thumbnail_data'] ?? null,
+            'template_payload' => $template['template_payload'] ?? null,
+            'pricing_data' => $variantPricingData,
+            'board_type_key' => $boardTypeKey,
+            'board_style_key' => $boardStyleKey,
+            'board_size_key' => $sizeKey,
+            'width_mm' => $widthMm,
+            'height_mm' => $heightMm,
+            'variant_size_key' => $sizeKey,
+            'variant_size_label' => $label,
+            'default_finish_key' => $finishKey !== '' ? $finishKey : null,
+            'price' => $price,
+            'price_on_application' => $priceOnApplication,
+        ];
+    }
+
+    /**
+     * @return array{price?: float|int|string, price_on_application?: bool, default_finish_key?: string}
+     */
+    protected function canonicalVariantPricing(
+        string $boardTypeKey,
+        string $boardStyleKey,
+        string $sizeKey,
+        string $finishKey,
+    ): array {
+        if ($boardTypeKey !== 'traditional-wooden' || $boardStyleKey !== 'straight-top') {
+            return [];
+        }
+
+        $canonicalTraditionalStraightTopPrices = [
+            '600x1200' => 774.49,
+            '1200x1200' => 994.05,
+            '1500x1200' => 1148.30,
+            '1800x1200' => 1225.77,
+        ];
+
+        if (! array_key_exists($sizeKey, $canonicalTraditionalStraightTopPrices)) {
+            return [];
+        }
+
+        return [
+            'default_finish_key' => 'light-oak',
+            'price' => $canonicalTraditionalStraightTopPrices[$sizeKey],
+            'price_on_application' => false,
+        ];
     }
 
     /**
@@ -195,5 +326,17 @@ class HonourBoardTemplateSeeder extends Seeder
         return $baseDescription !== ''
             ? sprintf('%s (%s)', $baseDescription, $label)
             : $label;
+    }
+
+    /**
+     * @return array{0: int|null, 1: int|null}
+     */
+    protected function parseSizeKey(string $sizeKey): array
+    {
+        if (! preg_match('/^\s*(\d+)\s*x\s*(\d+)\s*$/i', $sizeKey, $matches)) {
+            return [null, null];
+        }
+
+        return [(int) $matches[1], (int) $matches[2]];
     }
 }

@@ -24,6 +24,13 @@ type BoardShapePayload =
     ry?: number;
 }
     | {
+    type: 'ellipse' | 'circle';
+    width: number;
+    height: number;
+    rx?: number;
+    ry?: number;
+}
+    | {
     type: 'polygon';
     width: number;
     height: number;
@@ -34,28 +41,118 @@ type BoardShapePayload =
     width: number;
     height: number;
     path: Array<Array<string | number>>;
+    };
+
+type MaterialPalette = {
+    sideBase: string;
+    sideLight: string;
+    backBase: string;
+    edgeLine: string;
+    sheen: string;
+    roughness: number;
+    metalness: number;
+    bumpScale: number;
 };
 
-type PreviewPayload = {
+type PreviewLayerPayload = {
+    name: string;
+    type: string;
+    role: string;
+    geometryMode?: string;
+    surfaceTarget?: string | null;
+    material: string;
+    finish?: string;
+    depth: number;
+    layer: number;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    rx?: number;
+    ry?: number;
+    angle?: number;
+    fill?: string;
+    stroke?: string;
+    strokeWidth?: number;
+    opacity?: number;
+    scaleX?: number;
+    scaleY?: number;
+    originX?: string;
+    originY?: string;
+    transformedLeft?: number;
+    transformedTop?: number;
+    transformedWidth?: number;
+    transformedHeight?: number;
+    normalizedX?: number;
+    normalizedY?: number;
+    normalizedWidth?: number;
+    normalizedHeight?: number;
+    localWidth?: number;
+    localHeight?: number;
+    localSceneWidth?: number;
+    localSceneHeight?: number;
+    sceneX?: number;
+    sceneY?: number;
+    sceneZ?: number;
+    sceneWidth?: number;
+    sceneHeight?: number;
+    sceneScale?: number;
+    fabricIndex?: number;
+    textureWidth?: number;
+    textureHeight?: number;
+    skippedReason?: string | null;
+    render?: boolean;
+    rendered?: boolean;
+    fallbackUsed?: boolean;
+    textureDataUrl?: string | null;
+    shape: BoardShapePayload;
+    preview3d?: Record<string, unknown>;
+};
+
+type BoardPreviewPayload = {
+    mode?: 'board';
     textureDataUrl: string;
     shape: BoardShapePayload;
-    palette: {
-        sideBase: string;
-        sideLight: string;
-        backBase: string;
-        edgeLine: string;
-        sheen: string;
-        roughness: number;
-        metalness: number;
-        bumpScale: number;
-    };
+    palette: MaterialPalette;
     title?: string | null;
 };
+
+type ObjectDrivenPreviewPayload = {
+    mode: 'object-driven';
+    title?: string | null;
+    sourceCanvasWidth: number;
+    sourceCanvasHeight: number;
+    sceneWidth?: number;
+    sceneHeight?: number;
+    sceneScale?: number;
+    canvasAspectRatio?: number;
+    layerGap?: number;
+    productBounds?: {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+    } | null;
+    physicalObjectCount?: number;
+    presentationObjectCount?: number;
+    skippedObjectCount?: number;
+    renderedMeshCount?: number;
+    decalCount?: number;
+    fullCanvasTextureUsed?: boolean;
+    fullArtboardMeshUsed?: boolean;
+    backgroundColor?: string | null;
+    objects: PreviewLayerPayload[];
+};
+
+type PreviewPayload = BoardPreviewPayload | ObjectDrivenPreviewPayload;
 
 declare global {
     interface Window {
         __creativeHonourEditor3DBridge?: {
             getPreviewPayload: () => PreviewPayload | Promise<PreviewPayload | null> | null;
+        };
+        __nonHonour3DDebug?: Record<string, unknown> & {
+            cameraBounds?: Record<string, number> | null;
         };
     }
 }
@@ -74,26 +171,52 @@ const viewportRef = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const loadingMessage = ref('');
 const errorMessage = ref('');
+const previewTitle = ref('3D Board Preview');
 const autoRotate = ref(true);
 const isFullscreen = ref(false);
-const activeView = ref<'front' | 'angle' | 'side'>('angle');
+const activeView = ref<'front' | 'angle' | 'side'>('front');
 
 const state = {
     renderer: null as THREE.WebGLRenderer | null,
     scene: null as THREE.Scene | null,
-    camera: null as THREE.PerspectiveCamera | null,
+    camera: null as THREE.PerspectiveCamera | THREE.OrthographicCamera | null,
+    cameraMode: 'perspective' as 'perspective' | 'orthographic',
     controls: null as OrbitControls | null,
     frameId: 0 as number,
     resizeObserver: null as ResizeObserver | null,
     boardGroup: null as THREE.Group | null,
     texture: null as THREE.Texture | null,
     woodTexture: null as THREE.Texture | null,
+    shadowPlane: null as THREE.Mesh | null,
     fullscreenHandler: null as (() => void) | null,
     autoRotateDirection: 1 as 1 | -1,
     autoRotateCenterAzimuth: 0.42,
+    objectDrivenSceneWidth: 0,
+    objectDrivenSceneHeight: 0,
 };
 
 const canCapture = computed(() => !loading.value && !errorMessage.value && !!state.renderer);
+
+function updateNonHonourCameraDebug() {
+    const debug = window.__nonHonour3DDebug;
+
+    if (!debug || !(state.camera instanceof THREE.OrthographicCamera)) {
+        return;
+    }
+
+    window.__nonHonour3DDebug = {
+        ...debug,
+        cameraType: 'orthographic',
+        cameraBounds: {
+            left: state.camera.left,
+            right: state.camera.right,
+            top: state.camera.top,
+            bottom: state.camera.bottom,
+            near: state.camera.near,
+            far: state.camera.far,
+        },
+    };
+}
 
 function setLoading(next: boolean, message = '') {
     loading.value = next;
@@ -102,16 +225,101 @@ function setLoading(next: boolean, message = '') {
 
 function resizeRenderer() {
     if (!viewportRef.value || !state.renderer || !state.camera) {
-return;
-}
+        return;
+    }
 
     const width = Math.max(320, Math.floor(viewportRef.value.clientWidth || 0));
     const height = Math.max(320, Math.floor(viewportRef.value.clientHeight || 0));
 
     state.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     state.renderer.setSize(width, height, false);
-    state.camera.aspect = width / Math.max(1, height);
-    state.camera.updateProjectionMatrix();
+
+    if (state.camera instanceof THREE.PerspectiveCamera) {
+        state.camera.aspect = width / Math.max(1, height);
+        state.camera.updateProjectionMatrix();
+    } else if (state.camera instanceof THREE.OrthographicCamera) {
+        const designWidth = Math.max(1, state.objectDrivenSceneWidth || 0);
+        const designHeight = Math.max(1, state.objectDrivenSceneHeight || 0);
+        const viewportAspect = width / Math.max(1, height);
+        const designAspect = designWidth / designHeight;
+        const visibleWidth = viewportAspect > designAspect
+            ? designHeight * viewportAspect
+            : designWidth;
+        const visibleHeight = viewportAspect > designAspect
+            ? designHeight
+            : designWidth / Math.max(0.001, viewportAspect);
+
+        state.camera.left = -visibleWidth / 2;
+        state.camera.right = visibleWidth / 2;
+        state.camera.top = visibleHeight / 2;
+        state.camera.bottom = -visibleHeight / 2;
+        state.camera.updateProjectionMatrix();
+        updateNonHonourCameraDebug();
+    }
+}
+
+function createControls(camera: THREE.Camera, domElement: HTMLElement) {
+    const controls = new OrbitControls(camera, domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = true;
+    controls.panSpeed = 0.85;
+    controls.screenSpacePanning = true;
+    controls.minDistance = 2.4;
+    controls.maxDistance = 9.5;
+    controls.maxPolarAngle = Math.PI * 0.88;
+    controls.target.copy(DEFAULT_TARGET);
+    controls.autoRotate = false;
+    controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+    };
+
+    return controls;
+}
+
+function setCameraMode(
+    mode: 'perspective' | 'orthographic',
+    designWidth = 0,
+    designHeight = 0,
+) {
+    if (!state.renderer || !viewportRef.value) {
+        return;
+    }
+
+    const cameraMatchesMode = mode === 'orthographic'
+        ? state.camera instanceof THREE.OrthographicCamera
+        : state.camera instanceof THREE.PerspectiveCamera;
+
+    if (state.cameraMode === mode && state.camera && cameraMatchesMode) {
+        if (mode === 'orthographic') {
+            state.objectDrivenSceneWidth = Math.max(1, designWidth || state.objectDrivenSceneWidth || 1);
+            state.objectDrivenSceneHeight = Math.max(1, designHeight || state.objectDrivenSceneHeight || 1);
+        }
+        resizeRenderer();
+        return;
+    }
+
+    state.controls?.dispose();
+    state.controls = null;
+
+    if (mode === 'orthographic') {
+        state.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -100, 100);
+        state.camera.position.set(0, 0, 10);
+        state.camera.lookAt(0, 0, 0);
+        state.objectDrivenSceneWidth = Math.max(1, designWidth || state.objectDrivenSceneWidth || 1);
+        state.objectDrivenSceneHeight = Math.max(1, designHeight || state.objectDrivenSceneHeight || 1);
+    } else {
+        state.camera = new THREE.PerspectiveCamera(24, 1, 0.1, 100);
+        state.camera.position.set(2.2, 0.95, 4.6);
+        state.objectDrivenSceneWidth = 0;
+        state.objectDrivenSceneHeight = 0;
+    }
+
+    state.cameraMode = mode;
+    state.controls = createControls(state.camera, state.renderer.domElement);
+    resizeRenderer();
 }
 
 function disposeTexture(texture: THREE.Texture | null) {
@@ -123,7 +331,7 @@ function disposeObject(object: THREE.Object3D | null) {
 return;
 }
 
-    object.traverse((child) => {
+    object.traverse((child: any) => {
         const mesh = child as THREE.Mesh;
 
         if (mesh.geometry) {
@@ -151,6 +359,7 @@ function clearBoardGroup() {
     disposeTexture(state.woodTexture);
     state.texture = null;
     state.woodTexture = null;
+
 }
 
 function disposeAll() {
@@ -166,6 +375,12 @@ function disposeAll() {
 
     clearBoardGroup();
 
+    if (state.shadowPlane && state.scene) {
+        state.scene.remove(state.shadowPlane);
+        disposeObject(state.shadowPlane);
+        state.shadowPlane = null;
+    }
+
     state.controls?.dispose();
     state.controls = null;
 
@@ -178,6 +393,9 @@ function disposeAll() {
 
     state.scene = null;
     state.camera = null;
+    state.cameraMode = 'perspective';
+    state.objectDrivenSceneWidth = 0;
+    state.objectDrivenSceneHeight = 0;
 }
 
 function buildShape(payload: BoardShapePayload, width: number, height: number) {
@@ -239,6 +457,11 @@ shape.lineTo(normalized.x, normalized.y);
 
             return shape;
         }
+    }
+
+    if (payload.type === 'ellipse' || payload.type === 'circle') {
+        shape.absellipse(0, 0, width / 2, height / 2, 0, Math.PI * 2, false, 0);
+        return shape;
     }
 
     const r = Math.max(
@@ -326,6 +549,21 @@ function rgbToHex(rgb: { r: number; g: number; b: number }) {
     return `#${toHex(rgb.r)}${toHex(rgb.g)}${toHex(rgb.b)}`;
 }
 
+function normalizeThreeColor(value: string, fallback = '#a86e3a') {
+    const raw = String(value || '').trim();
+    const rgbaMatch = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+
+    if (rgbaMatch) {
+        return rgbToHex({
+            r: Number(rgbaMatch[1]),
+            g: Number(rgbaMatch[2]),
+            b: Number(rgbaMatch[3]),
+        });
+    }
+
+    return /^#[0-9a-f]{3,8}$/i.test(raw) ? raw.slice(0, 7) : fallback;
+}
+
 function mixRgb(
     a: { r: number; g: number; b: number },
     b: { r: number; g: number; b: number },
@@ -349,8 +587,8 @@ function shadeHex(hex: string, amount: number) {
 
 function deriveWoodPaletteFromTexture(
     texture: THREE.Texture,
-    fallback: PreviewPayload['palette'],
-): PreviewPayload['palette'] {
+    fallback: MaterialPalette,
+): MaterialPalette {
     const image = texture.image as CanvasImageSource | undefined;
 
     if (!image) {
@@ -438,7 +676,7 @@ continue;
     }
 }
 
-function createWoodTexture(palette: PreviewPayload['palette']) {
+function createWoodTexture(palette: MaterialPalette) {
     const canvas = document.createElement('canvas');
     canvas.width = 512;
     canvas.height = 512;
@@ -481,13 +719,13 @@ function textureFromDataUrl(dataUrl: string) {
         const loader = new THREE.TextureLoader();
         loader.load(
             dataUrl,
-            (texture) => {
+            (texture: THREE.Texture) => {
                 texture.colorSpace = THREE.SRGBColorSpace;
                 texture.needsUpdate = true;
                 resolve(texture);
             },
             undefined,
-            (error) => reject(error),
+            (error: unknown) => reject(error),
         );
     });
 }
@@ -579,28 +817,13 @@ return;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.className = 'h-full w-full';
 
     viewportRef.value.innerHTML = '';
     viewportRef.value.appendChild(renderer.domElement);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.06;
-    controls.enablePan = true;
-    controls.panSpeed = 0.85;
-    controls.screenSpacePanning = true;
-    controls.minDistance = 2.4;
-    controls.maxDistance = 9.5;
-    controls.maxPolarAngle = Math.PI * 0.88;
-    controls.target.copy(DEFAULT_TARGET);
-    controls.autoRotate = false;
-    controls.mouseButtons = {
-        LEFT: THREE.MOUSE.ROTATE,
-        MIDDLE: THREE.MOUSE.DOLLY,
-        RIGHT: THREE.MOUSE.PAN,
-    };
+    const controls = createControls(camera, renderer.domElement);
 
     const ambient = new THREE.AmbientLight('#ffffff', 1.2);
     scene.add(ambient);
@@ -634,6 +857,7 @@ return;
     state.camera = camera;
     state.renderer = renderer;
     state.controls = controls;
+    state.shadowPlane = shadowPlane;
 
     state.resizeObserver = new ResizeObserver(() => resizeRenderer());
     state.resizeObserver.observe(viewportRef.value);
@@ -669,6 +893,19 @@ return;
 }
 
 function setFrontView() {
+    if (state.cameraMode === 'orthographic') {
+        if (!state.camera || !state.controls) {
+            return;
+        }
+
+        activeView.value = 'front';
+        state.camera.position.set(0, 0, 10);
+        state.controls.target.set(0, 0, 0);
+        state.controls.update();
+        captureAutoRotateCenter();
+        return;
+    }
+
     setCameraPosition(0, 0.18, 5.15, 'front');
 }
 
@@ -681,9 +918,352 @@ function setSideView() {
 }
 
 function resetView() {
+    if (state.cameraMode === 'orthographic') {
+        setFrontView();
+        autoRotate.value = false;
+        return;
+    }
+
     setAngleView();
     autoRotate.value = true;
     captureAutoRotateCenter();
+}
+
+function normalizeLayerShape(layer: PreviewLayerPayload, unitScale: number): BoardShapePayload {
+    const shape = layer.shape || {
+        type: layer.type === 'ellipse' ? 'ellipse' : 'rect',
+        width: layer.width,
+        height: layer.height,
+        rx: layer.rx,
+        ry: layer.ry,
+    };
+
+    const scaledShape: any = {
+        ...shape,
+        width: Math.max(1, Number(shape.width || layer.width) * unitScale),
+        height: Math.max(1, Number(shape.height || layer.height) * unitScale),
+    };
+
+    if ('rx' in shape && typeof shape.rx === 'number') {
+        scaledShape.rx = shape.rx * unitScale;
+    }
+
+    if ('ry' in shape && typeof shape.ry === 'number') {
+        scaledShape.ry = shape.ry * unitScale;
+    }
+
+    if (Array.isArray((shape as any).points)) {
+        scaledShape.points = (shape as any).points.map((point: { x: number; y: number }) => ({
+            x: Number(point.x || 0) * unitScale,
+            y: Number(point.y || 0) * unitScale,
+        }));
+    }
+
+    if (Array.isArray((shape as any).path)) {
+        scaledShape.path = (shape as any).path.map((segment: Array<string | number>) =>
+            segment.map((entry, index) => (index === 0 ? entry : Number(entry) * unitScale)),
+        );
+    }
+
+    return scaledShape;
+}
+
+function getLayerMaterialConfig(layer: PreviewLayerPayload) {
+    const materialKey = String(layer.material || '').toLowerCase();
+    const baseColor = normalizeThreeColor(String(layer.fill || layer.stroke || '#a86e3a'));
+
+    switch (materialKey) {
+        case 'gold':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.18),
+                backColor: shadeHex(baseColor, -0.24),
+                frontColor: baseColor,
+                roughness: 0.35,
+                metalness: 0.72,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.02,
+            };
+        case 'silver':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.15),
+                backColor: shadeHex(baseColor, -0.2),
+                frontColor: baseColor,
+                roughness: 0.4,
+                metalness: 0.68,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.018,
+            };
+        case 'bronze':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.16),
+                backColor: shadeHex(baseColor, -0.22),
+                frontColor: baseColor,
+                roughness: 0.45,
+                metalness: 0.55,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.018,
+            };
+        case 'wood':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.22),
+                backColor: shadeHex(baseColor, -0.3),
+                frontColor: baseColor,
+                roughness: 0.82,
+                metalness: 0.02,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.02,
+            };
+        case 'glass':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.08),
+                backColor: shadeHex(baseColor, -0.1),
+                frontColor: baseColor,
+                roughness: 0.08,
+                metalness: 0.02,
+                opacity: 0.42,
+                transparent: true,
+                bumpScale: 0.005,
+            };
+        case 'acrylic':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.1),
+                backColor: shadeHex(baseColor, -0.14),
+                frontColor: baseColor,
+                roughness: 0.12,
+                metalness: 0.03,
+                opacity: 0.78,
+                transparent: true,
+                bumpScale: 0.006,
+            };
+        case 'engraving':
+            return {
+                baseColor: shadeHex(baseColor, -0.14),
+                sideColor: shadeHex(baseColor, -0.24),
+                backColor: shadeHex(baseColor, -0.32),
+                frontColor: shadeHex(baseColor, -0.06),
+                roughness: 0.96,
+                metalness: 0,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.01,
+            };
+        case 'decal':
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.12),
+                backColor: shadeHex(baseColor, -0.16),
+                frontColor: baseColor,
+                roughness: 0.72,
+                metalness: 0.03,
+                opacity: 0.96,
+                transparent: true,
+                bumpScale: 0.006,
+            };
+        default:
+            return {
+                baseColor,
+                sideColor: shadeHex(baseColor, -0.18),
+                backColor: shadeHex(baseColor, -0.24),
+                frontColor: baseColor,
+                roughness: 0.58,
+                metalness: 0.12,
+                opacity: 1,
+                transparent: false,
+                bumpScale: 0.01,
+            };
+    }
+}
+
+function buildObjectDrivenGeometry(
+    layer: PreviewLayerPayload,
+    shape: THREE.Shape,
+    width: number,
+    height: number,
+    depth: number,
+) {
+    const geometryMode = String(layer.geometryMode || 'extrude').toLowerCase();
+
+    if (geometryMode === 'lathe') {
+        const profile = [
+            new THREE.Vector2(0, -height / 2),
+            new THREE.Vector2(Math.max(0.001, width * 0.34), -height / 2),
+            new THREE.Vector2(Math.max(0.001, width * 0.5), 0),
+            new THREE.Vector2(Math.max(0.001, width * 0.34), height / 2),
+            new THREE.Vector2(0, height / 2),
+        ];
+        const geometry = new THREE.LatheGeometry(profile, 48);
+        geometry.rotateZ(Math.PI / 2);
+        geometry.center();
+        return geometry;
+    }
+
+    if (geometryMode === 'tube') {
+        const radius = Math.max(0.001, Math.min(width, height) * 0.12);
+        const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-width / 2, 0, 0),
+            new THREE.Vector3(0, 0, depth),
+            new THREE.Vector3(width / 2, 0, 0),
+        ]);
+        const geometry = new THREE.TubeGeometry(curve, 32, radius, 16, false);
+        geometry.center();
+        return geometry;
+    }
+
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled: false,
+        curveSegments: 48,
+        steps: 1,
+    });
+    geometry.center();
+
+    return geometry;
+}
+
+async function buildObjectDrivenLayerGroup(
+    layer: PreviewLayerPayload,
+    sceneWidth: number,
+    sceneHeight: number,
+) {
+    const geometryMode = String(layer.geometryMode || '').toLowerCase();
+
+    if (
+        layer.render === false ||
+        layer.rendered === false ||
+        geometryMode === 'skip' ||
+        (['text-decal', 'image-decal'].includes(geometryMode) && !layer.surfaceTarget)
+    ) {
+        return null;
+    }
+
+    const localWidth = Math.max(
+        0.001,
+        Number(layer.localSceneWidth || 0) || Number(layer.sceneWidth || 0),
+    );
+    const localHeight = Math.max(
+        0.001,
+        Number(layer.localSceneHeight || 0) || Number(layer.sceneHeight || 0),
+    );
+    const sourceShapeWidth = Math.max(1, Number(layer.shape?.width || layer.width || 1));
+    const unitScale = Math.max(0.00001, localWidth / sourceShapeWidth);
+    const shapePayload = normalizeLayerShape(layer, unitScale);
+    shapePayload.width = localWidth;
+    shapePayload.height = localHeight;
+    const shape = buildShape(shapePayload, localWidth, localHeight);
+    const depth = Math.max(0.001, Math.min(0.08, Number(layer.depth || 0.004)));
+    const materialConfig = getLayerMaterialConfig(layer);
+    const type = String(layer.type || '').toLowerCase();
+    const isTextOrImage =
+        ['text-decal', 'image-decal'].includes(geometryMode) ||
+        type === 'textbox' ||
+        type === 'i-text' ||
+        type === 'text' ||
+        type === 'image' ||
+        String(layer.role || '').toLowerCase() === 'logo';
+    const texture = isTextOrImage && layer.textureDataUrl
+        ? await textureFromDataUrl(layer.textureDataUrl)
+        : null;
+    const renderOrder = (Number(layer.layer || 0) * 1000) + (Number(layer.fabricIndex || 0));
+
+    if (texture && state.renderer?.capabilities?.getMaxAnisotropy) {
+        texture.anisotropy = Math.min(8, state.renderer.capabilities.getMaxAnisotropy());
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
+        texture.magFilter = THREE.LinearFilter;
+        texture.generateMipmaps = true;
+        texture.needsUpdate = true;
+    }
+
+    const group = new THREE.Group();
+    group.name = `non-honour-3d-${layer.name || layer.fabricIndex || 'object'}`;
+    group.userData.nonHonour3D = {
+        name: layer.name,
+        role: layer.role,
+        geometryMode,
+        surfaceTarget: layer.surfaceTarget || null,
+        fabricIndex: layer.fabricIndex,
+        sceneX: layer.sceneX,
+        sceneY: layer.sceneY,
+        sceneZ: layer.sceneZ,
+    };
+
+    if (texture) {
+        const image = texture.image as { width?: number; height?: number } | undefined;
+        const textureWidth = Number(image?.width || layer.textureWidth || 0);
+        const textureHeight = Number(image?.height || layer.textureHeight || 0);
+        const textureAspect = textureWidth > 0 && textureHeight > 0
+            ? textureWidth / textureHeight
+            : localWidth / localHeight;
+        const frameAspect = localWidth / localHeight;
+        const planeWidth = textureAspect > frameAspect
+            ? localWidth
+            : localHeight * textureAspect;
+        const planeHeight = textureAspect > frameAspect
+            ? localWidth / textureAspect
+            : localHeight;
+        const planeGeometry = new THREE.PlaneGeometry(planeWidth, planeHeight);
+        const planeMaterial = new THREE.MeshBasicMaterial({
+            map: texture,
+            color: '#ffffff',
+            transparent: true,
+            alphaTest: 0.01,
+            opacity: Math.max(0, Math.min(1, Number(layer.opacity ?? 1))),
+            depthWrite: false,
+            side: THREE.DoubleSide,
+        });
+        const plane = new THREE.Mesh(planeGeometry, planeMaterial);
+        plane.position.z = depth / 2 + 0.001;
+        plane.renderOrder = renderOrder;
+        group.add(plane);
+    } else {
+        const physicalGeometry = buildObjectDrivenGeometry(
+            layer,
+            shape,
+            localWidth,
+            localHeight,
+            depth,
+        );
+
+        const frontMaterial = new THREE.MeshStandardMaterial({
+            color: materialConfig.frontColor,
+            transparent: materialConfig.transparent,
+            opacity: materialConfig.opacity,
+            roughness: materialConfig.roughness,
+            metalness: materialConfig.metalness,
+            side: THREE.DoubleSide,
+        });
+        const sideMaterial = new THREE.MeshStandardMaterial({
+            color: materialConfig.sideColor,
+            transparent: materialConfig.transparent,
+            opacity: materialConfig.opacity,
+            roughness: materialConfig.roughness,
+            metalness: materialConfig.metalness,
+        });
+        const mesh = new THREE.Mesh(physicalGeometry, [frontMaterial, sideMaterial]);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.renderOrder = renderOrder;
+        group.add(mesh);
+    }
+
+    group.position.set(
+        Number(layer.sceneX ?? 0),
+        Number(layer.sceneY ?? 0),
+        Number(layer.sceneZ ?? 0),
+    );
+    group.rotation.set(0, 0, -(Number(layer.angle || 0) * Math.PI) / 180);
+    group.renderOrder = renderOrder;
+
+    return group;
 }
 
 async function buildPreview() {
@@ -709,119 +1289,178 @@ async function buildPreview() {
 
         clearBoardGroup();
 
-        const texture = await textureFromDataUrl(payload.textureDataUrl);
+        if (payload.mode === 'object-driven') {
+            const sceneHeight = Number(payload.sceneHeight || 0) || (
+                Number(payload.sceneScale || 0) * Math.max(1, Number(payload.sourceCanvasHeight || 0))
+            ) || 3;
+            const sceneWidth = Number(payload.sceneWidth || 0) || (
+                Number(payload.sceneScale || 0) * Math.max(1, Number(payload.sourceCanvasWidth || 0))
+            ) || sceneHeight;
+            const group = new THREE.Group();
 
-        if (state.renderer?.capabilities?.getMaxAnisotropy) {
-            texture.anisotropy = Math.min(16, state.renderer.capabilities.getMaxAnisotropy());
+            for (const layer of payload.objects) {
+                const layerGroup = await buildObjectDrivenLayerGroup(
+                    layer,
+                    sceneWidth,
+                    sceneHeight,
+                );
+
+                if (layerGroup) {
+                    group.add(layerGroup);
+                }
+            }
+
+            group.rotation.set(0, 0, 0);
+            group.position.set(0, 0, 0);
+
+            state.boardGroup = group;
+            state.scene?.add(group);
+            if (state.renderer) {
+                state.renderer.shadowMap.enabled = false;
+            }
+            if (state.shadowPlane) {
+                state.shadowPlane.visible = false;
+            }
+            state.scene.background = new THREE.Color(
+                normalizeThreeColor(String(payload.backgroundColor || '#edf4f1'), '#edf4f1'),
+            );
+            const templateType = String(
+                (window.__nonHonour3DDebug as { templateType?: string } | undefined)?.templateType ||
+                    '',
+            ).toLowerCase();
+            const productLabel = templateType === 'corporate_award' || templateType === 'award'
+                ? 'Award'
+                : templateType === 'medal' || templateType === 'medals'
+                    ? 'Medal'
+                    : templateType === 'plaque'
+                        ? 'Plaque'
+                        : templateType === 'trophy' || templateType === 'trophies'
+                            ? 'Trophy'
+                            : 'Product';
+            previewTitle.value = `3D ${productLabel} Preview`;
+            setCameraMode('orthographic', sceneWidth, sceneHeight);
+            setFrontView();
+            autoRotate.value = false;
+            activeView.value = 'front';
+        } else {
+            previewTitle.value = '3D Board Preview';
+            setCameraMode('perspective');
+            const texture = await textureFromDataUrl(payload.textureDataUrl);
+
+            if (state.renderer?.capabilities?.getMaxAnisotropy) {
+                texture.anisotropy = Math.min(16, state.renderer.capabilities.getMaxAnisotropy());
+            }
+
+            texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.magFilter = THREE.LinearFilter;
+            texture.generateMipmaps = true;
+            texture.needsUpdate = true;
+            state.texture = texture;
+
+            const palette = deriveWoodPaletteFromTexture(texture, payload.palette);
+
+            const aspect = payload.shape.width / Math.max(1, payload.shape.height);
+            const boardHeight = aspect >= 1 ? 2.55 : 3.0;
+            const boardWidth = boardHeight * aspect;
+            const boardDepth = Math.max(0.12, Math.min(boardWidth, boardHeight) * 0.1);
+            const shape = buildShape(payload.shape, boardWidth, boardHeight);
+
+            const woodTexture = createWoodTexture(palette);
+
+            if (woodTexture && state.renderer?.capabilities?.getMaxAnisotropy) {
+                woodTexture.anisotropy = Math.min(8, state.renderer.capabilities.getMaxAnisotropy());
+                woodTexture.minFilter = THREE.LinearMipmapLinearFilter;
+                woodTexture.magFilter = THREE.LinearFilter;
+                woodTexture.generateMipmaps = true;
+                woodTexture.needsUpdate = true;
+            }
+
+            state.woodTexture = woodTexture;
+
+            const extrude = new THREE.ExtrudeGeometry(shape, {
+                depth: boardDepth,
+                bevelEnabled: true,
+                bevelSegments: 4,
+                bevelSize: 0.03,
+                bevelThickness: 0.025,
+                curveSegments: 48,
+                steps: 1,
+            });
+            extrude.center();
+
+            const sideMaterial = new THREE.MeshStandardMaterial({
+                map: woodTexture ?? undefined,
+                color: palette.sideBase,
+                roughness: payload.palette.roughness,
+                metalness: payload.palette.metalness,
+                bumpMap: woodTexture ?? undefined,
+                bumpScale: payload.palette.bumpScale,
+            });
+
+            const capMaterial = new THREE.MeshStandardMaterial({
+                color: '#ffffff',
+                transparent: true,
+                opacity: 0,
+                depthWrite: false,
+            });
+
+            const bodyMesh = new THREE.Mesh(extrude, [capMaterial, sideMaterial]);
+            bodyMesh.castShadow = true;
+            bodyMesh.receiveShadow = true;
+
+            const frontGeometry = new THREE.ShapeGeometry(shape, 64);
+            frontGeometry.center();
+            applyPlanarUvs(frontGeometry);
+            const frontMaterial = new THREE.MeshStandardMaterial({
+                map: texture,
+                transparent: true,
+                alphaTest: 0.01,
+                roughness: 0.84,
+                metalness: 0.02,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+            });
+            const frontMesh = new THREE.Mesh(frontGeometry, frontMaterial);
+            frontMesh.position.z = boardDepth / 2 + 0.012;
+            frontMesh.receiveShadow = true;
+
+            const backGeometry = new THREE.ShapeGeometry(shape, 64);
+            backGeometry.center();
+            applyPlanarUvs(backGeometry);
+            const backMaterial = new THREE.MeshStandardMaterial({
+                map: woodTexture ?? undefined,
+                color: palette.backBase,
+                roughness: 0.82,
+                metalness: 0.01,
+                bumpMap: woodTexture ?? undefined,
+                bumpScale: Math.max(0.008, payload.palette.bumpScale * 0.7),
+            });
+            const backMesh = new THREE.Mesh(backGeometry, backMaterial);
+            backMesh.rotation.y = Math.PI;
+            backMesh.position.z = -boardDepth / 2 - 0.012;
+
+            const edges = new THREE.LineSegments(
+                new THREE.EdgesGeometry(extrude, 18),
+                new THREE.LineBasicMaterial({ color: palette.edgeLine, transparent: true, opacity: 0.28 }),
+            );
+
+            const group = new THREE.Group();
+            group.add(bodyMesh);
+            group.add(frontMesh);
+            group.add(backMesh);
+            group.add(edges);
+            group.rotation.x = -0.12;
+            group.rotation.y = 0.2;
+            group.position.y = 0.05;
+
+            state.boardGroup = group;
+            state.scene?.add(group);
+            state.scene.background = null;
+            setAngleView();
+            autoRotate.value = true;
         }
 
-        texture.minFilter = THREE.LinearMipmapLinearFilter;
-        texture.magFilter = THREE.LinearFilter;
-        texture.generateMipmaps = true;
-        texture.needsUpdate = true;
-        state.texture = texture;
-
-        const palette = deriveWoodPaletteFromTexture(texture, payload.palette);
-
-        const aspect = payload.shape.width / Math.max(1, payload.shape.height);
-        const boardHeight = aspect >= 1 ? 2.55 : 3.0;
-        const boardWidth = boardHeight * aspect;
-        const boardDepth = Math.max(0.12, Math.min(boardWidth, boardHeight) * 0.1);
-        const shape = buildShape(payload.shape, boardWidth, boardHeight);
-
-        const woodTexture = createWoodTexture(palette);
-
-        if (woodTexture && state.renderer?.capabilities?.getMaxAnisotropy) {
-            woodTexture.anisotropy = Math.min(8, state.renderer.capabilities.getMaxAnisotropy());
-            woodTexture.minFilter = THREE.LinearMipmapLinearFilter;
-            woodTexture.magFilter = THREE.LinearFilter;
-            woodTexture.generateMipmaps = true;
-            woodTexture.needsUpdate = true;
-        }
-
-        state.woodTexture = woodTexture;
-
-        const extrude = new THREE.ExtrudeGeometry(shape, {
-            depth: boardDepth,
-            bevelEnabled: true,
-            bevelSegments: 4,
-            bevelSize: 0.03,
-            bevelThickness: 0.025,
-            curveSegments: 48,
-            steps: 1,
-        });
-        extrude.center();
-
-        const sideMaterial = new THREE.MeshStandardMaterial({
-            map: woodTexture ?? undefined,
-            color: palette.sideBase,
-            roughness: payload.palette.roughness,
-            metalness: payload.palette.metalness,
-            bumpMap: woodTexture ?? undefined,
-            bumpScale: payload.palette.bumpScale,
-        });
-
-        const capMaterial = new THREE.MeshStandardMaterial({
-            color: '#ffffff',
-            transparent: true,
-            opacity: 0,
-            depthWrite: false,
-        });
-
-        const bodyMesh = new THREE.Mesh(extrude, [capMaterial, sideMaterial]);
-        bodyMesh.castShadow = true;
-        bodyMesh.receiveShadow = true;
-
-        const frontGeometry = new THREE.ShapeGeometry(shape, 64);
-        frontGeometry.center();
-        applyPlanarUvs(frontGeometry);
-        const frontMaterial = new THREE.MeshStandardMaterial({
-            map: texture,
-            transparent: true,
-            alphaTest: 0.01,
-            roughness: 0.84,
-            metalness: 0.02,
-            polygonOffset: true,
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1,
-        });
-        const frontMesh = new THREE.Mesh(frontGeometry, frontMaterial);
-        frontMesh.position.z = boardDepth / 2 + 0.012;
-        frontMesh.receiveShadow = true;
-
-        const backGeometry = new THREE.ShapeGeometry(shape, 64);
-        backGeometry.center();
-        applyPlanarUvs(backGeometry);
-        const backMaterial = new THREE.MeshStandardMaterial({
-            map: woodTexture ?? undefined,
-            color: palette.backBase,
-            roughness: 0.82,
-            metalness: 0.01,
-            bumpMap: woodTexture ?? undefined,
-            bumpScale: Math.max(0.008, payload.palette.bumpScale * 0.7),
-        });
-        const backMesh = new THREE.Mesh(backGeometry, backMaterial);
-        backMesh.rotation.y = Math.PI;
-        backMesh.position.z = -boardDepth / 2 - 0.012;
-
-        const edges = new THREE.LineSegments(
-            new THREE.EdgesGeometry(extrude, 18),
-            new THREE.LineBasicMaterial({ color: palette.edgeLine, transparent: true, opacity: 0.28 }),
-        );
-
-        const group = new THREE.Group();
-        group.add(bodyMesh);
-        group.add(frontMesh);
-        group.add(backMesh);
-        group.add(edges);
-        group.rotation.x = -0.12;
-        group.rotation.y = 0.2;
-        group.position.y = 0.05;
-
-        state.boardGroup = group;
-        state.scene?.add(group);
-
-        setAngleView();
         await nextTick();
         resizeRenderer();
     } catch (error) {
@@ -951,7 +1590,7 @@ onBeforeUnmount(() => {
                                         <Sparkles class="size-4 text-primary" />
                                         Live Preview
                                     </div>
-                                    <h2 class="mt-1 text-lg font-semibold text-foreground sm:text-xl">3D Board Preview</h2>
+                                    <h2 class="mt-1 text-lg font-semibold text-foreground sm:text-xl">{{ previewTitle }}</h2>
                                     <p class="mt-1 text-sm text-muted-foreground">
                                         Front-focused auto rotate. Right-click and drag to pan up/down.
                                     </p>
@@ -972,6 +1611,7 @@ onBeforeUnmount(() => {
                                 <Button
                                     variant="outline"
                                     size="icon"
+                                    data-test="three-preview-close"
                                     class="preview-icon-btn rounded-xl border-border/60 bg-background/80 backdrop-blur-xl hover:bg-background"
                                     @click="open = false"
                                 >

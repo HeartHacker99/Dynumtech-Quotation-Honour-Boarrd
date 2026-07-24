@@ -10,6 +10,10 @@ type TemplateCardItem = {
     id: number;
     name: string;
     description: string | null;
+    category_id: number | null;
+    category_name: string | null;
+    category_slug: string | null;
+    category_icon: string | null;
     is_global: boolean;
     order_column: number;
     thumbnail_url: string | null;
@@ -18,6 +22,16 @@ type TemplateCardItem = {
     board_type_key?: string | null;
     board_style_key?: string | null;
     board_size_key?: string | null;
+    template_type?: string | null;
+    editor_mode?: string | null;
+    visibility?: string | null;
+    readiness_status?: string | null;
+    is_active?: boolean;
+    template_payload?: {
+        objects?: Array<Record<string, unknown>>;
+    } | null;
+    editable_zones?: Array<Record<string, unknown>> | null;
+    template_schema?: Record<string, unknown> | null;
     can_manage: boolean;
     can_move_up: boolean;
     can_move_down: boolean;
@@ -94,6 +108,15 @@ const remove = () => {
                         >
                             {{ template.is_global ? 'Shared' : 'Private' }}
                         </span>
+                        <span
+                            class="inline-flex rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground"
+                        >
+                            {{
+                                template.category_icon
+                                    ? `${template.category_icon} `
+                                    : ''
+                            }}{{ template.category_name ?? 'Uncategorized' }}
+                        </span>
                     </div>
 
                     <p class="text-sm text-muted-foreground">
@@ -124,6 +147,12 @@ const remove = () => {
                         <template v-if="template.board_size_key">
                             · {{ template.board_size_key }}
                         </template>
+                    </span>
+                </p>
+                <p v-if="template.template_type === 'plaque'">
+                    Editor:
+                    <span class="font-medium text-foreground">
+                        {{ template.editor_mode ?? 'flat_award_editor' }}
                     </span>
                 </p>
                 <p v-if="template.updated_at">

@@ -28,6 +28,18 @@ export type EditorConfig = {
         description: string | null;
         price: number;
     }>;
+    templateCategories: Record<string, {
+        slug: string;
+        name: string;
+        setup_label: string;
+        description: string;
+        fields: Array<{
+            key: string;
+            label: string;
+            input: string;
+            binding: string;
+        }>;
+    }>;
     exportSettings: {
         quote_title: string;
         quote_subtitle: string | null;
@@ -65,6 +77,10 @@ export type EditorConfig = {
     draftTemplate: {
         name: string;
         description: string;
+        category_id: number | null;
+        category_slug: string | null;
+        category_name: string | null;
+        category_data: Record<string, unknown>;
     };
     initialTemplate: {
         id: number;
@@ -74,10 +90,14 @@ export type EditorConfig = {
         updated_at: string | null;
         thumbnail_url: string | null;
         template_payload: string | Record<string, unknown> | null;
+        category_id: number | null;
+        category_slug: string | null;
+        category_name: string | null;
         board_type_key: string | null;
         board_style_key: string | null;
         board_size_key: string | null;
         default_finish_key: string | null;
+        category_data: Record<string, unknown> | null;
         pricing_data: Record<string, unknown> | null;
     } | null;
     initialTemplateId: number | null;
@@ -87,6 +107,8 @@ export type EditorConfig = {
         duration: number;
         template_id: number | null;
         template_name: string | null;
+        template_category_slug: string | null;
+        template: Record<string, unknown> | null;
         preview_image_url: string | null;
         slide_payload: string | Record<string, unknown> | null;
         quote_payload: Record<string, unknown> | null;
@@ -122,29 +144,45 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
       ${isPublicMode ? '<button class="publish" id="btnQuotePdf">PDF</button>' : `<button class="publish" id="btnPublish">${editorConfig.publishButtonLabel}</button>`}
       <button class="play-btn" id="btnPreview" title="Preview"><i class="fa-solid fa-play"></i></button>
       <button class="play-btn" id="btnThreePreview" title="3D Preview"><i class="fa-solid fa-cube"></i></button>
-      <div class="zoom-chip"><span id="zoomLabel">100%</span> <i class="fa-solid fa-angle-down"></i></div>
+      <label class="zoom-chip" for="zoomPresetSelect">
+        <span id="zoomLabel">100%</span>
+        <select id="zoomPresetSelect" aria-label="Zoom level">
+          <option value="50">50%</option>
+          <option value="70">70%</option>
+          <option value="100" selected>100%</option>
+          <option value="125">125%</option>
+        </select>
+      </label>
     </div>
   </header>
   <main class="workspace">
     <aside class="panel left-panel">
-      <h3>${isTemplateMode ? 'Template Settings' : 'Quotation Builder'}</h3>
+      <div class="sidebar-head">
+        <h3>${isTemplateMode ? 'Template Settings' : 'Quotation Builder'}</h3>
+        <button class="sidebar-toggle" id="toggleLeftSidebar" type="button" title="Collapse left sidebar" aria-label="Collapse left sidebar"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i><span class="sr-only">Collapse left sidebar</span></button>
+      </div>
       <div class="pricing-panel" id="pricingPanel">
-        <div class="pricing-panel-head"><h4>${isTemplateMode ? 'Board variant' : 'Board configuration'}</h4></div>
-        ${isTemplateMode ? '<p class="muted" style="margin: 0 0 12px; font-size: 12px; line-height: 1.5;">Choose the board family, switch the saved size variant, then load the template style card you want to edit.</p>' : ''}
+        <div class="pricing-panel-head"><h4 id="pricingPanelTitle">Template preset</h4></div>
+        <p class="muted" id="pricingPanelCopy" style="margin: 0 0 12px; font-size: 12px; line-height: 1.5;">Choose a category, then load a template preset.</p>
         <div class="pricing-section">
-          <label class="pricing-label" for="boardTypeSelect">Board type</label>
+          <label class="pricing-label" for="templateCategorySelect">Category</label>
+          <select class="select" id="templateCategorySelect"></select>
+        </div>
+        <div class="pricing-section" id="templateFilterControls"></div>
+        <div class="pricing-section">
+          <label class="pricing-label" id="boardTypeLabel" for="boardTypeSelect">Type</label>
           <select class="select" id="boardTypeSelect"></select>
         </div>
         ${isTemplateMode ? '' : `<div class="pricing-section">
-          <label class="pricing-label" for="boardStyleSelect">Board style</label>
+          <label class="pricing-label" id="boardStyleLabel" for="boardStyleSelect">Style</label>
           <select class="select" id="boardStyleSelect"></select>
         </div>`}
         <div class="pricing-section hidden" id="boardFinishSection">
-          <label class="pricing-label" for="boardFinishSelect">Board finish</label>
+          <label class="pricing-label" id="boardFinishLabel" for="boardFinishSelect">Finish</label>
           <select class="select" id="boardFinishSelect"></select>
         </div>
         <div class="pricing-section" id="boardSizeSection">
-          <label class="pricing-label" for="boardSizeSelect">Board size</label>
+          <label class="pricing-label" id="boardSizeLabel" for="boardSizeSelect">Size</label>
           <select class="select" id="boardSizeSelect"></select>
         </div>
         ${isTemplateMode ? '' : `<div class="pricing-section">
@@ -156,7 +194,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
           <textarea class="field pricing-textarea" id="deliveryAddressInput" rows="3" placeholder="Delivery address"></textarea>
         </div>`}
       </div>
-      <button class="template-btn" id="addTemplate">${isTemplateMode ? 'Load selected template' : 'Load selected board style'}</button>
+      <button class="template-btn" id="addTemplate">${isTemplateMode ? 'Load selected template' : 'Load selected category template'}</button>
       <div class="templates" id="templateGrid"></div>
       ${isTemplateMode ? '' : `<div class="pricing-panel" id="pricingSummaryPanel">
         <div class="pricing-summary-card">
@@ -176,7 +214,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
         </div>
       </div>`}
     </aside>
-    <section class="panel center-panel">
+      <section class="panel center-panel">
       <div class="stage-shell">
         <div class="editor-rulers" id="editorRulers">
           <div class="ruler-corner"></div>
@@ -196,13 +234,61 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
           </div>
         </div>
       </div>
+      <div class="floating-object-toolbar" id="floatingObjectToolbar" hidden>
+        <span class="floating-object-toolbar-label" id="floatingObjectToolbarLabel">Canvas</span>
+        <div class="floating-object-toolbar-actions" id="floatingObjectToolbarActions"></div>
+      </div>
+      <div class="floating-object-toolbar-menu" id="floatingObjectToolbarMenu" hidden></div>
     </section>
     <aside class="panel right-panel">
+      <div class="sidebar-head">
+        <h3>Advanced Controls</h3>
+        <button class="sidebar-toggle" id="toggleRightSidebar" type="button" title="Collapse right sidebar" aria-label="Collapse right sidebar"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i><span class="sr-only">Collapse right sidebar</span></button>
+      </div>
+      <section class="editing-assistant-card" id="editingAssistantCard" aria-label="Editing Assistant">
+        <div class="editing-assistant-head">
+          <div>
+            <span class="editing-assistant-kicker">Editing Assistant</span>
+            <div class="editing-assistant-mode" id="editingAssistantMode">Canvas</div>
+          </div>
+        </div>
+        <p class="editing-assistant-copy" id="editingAssistantCopy">
+          Select a canvas object, then jump straight to the right controls for text, images, shapes, or guides.
+        </p>
+        <div class="editing-assistant-actions" id="editingAssistantActions"></div>
+      </section>
+
+      <section class="product-details-panel" id="productDetailsPanel" aria-labelledby="productDetailsTitle" hidden>
+        <div class="product-details-head">
+          <div>
+            <span class="editing-assistant-kicker">Product details</span>
+            <h4 id="productDetailsTitle">Award details</h4>
+          </div>
+        </div>
+        <p class="product-details-copy" id="productDetailsCopy"></p>
+        <div class="product-details-fields" id="productDetailsFields"></div>
+      </section>
+
+      <section class="selection-empty-state" id="selectionEmptyState" hidden>
+        <div class="selection-empty-state-head">
+          <div class="selection-empty-state-title">Nothing selected</div>
+          <div class="selection-empty-state-subtitle">
+            Pick an object on the canvas to unlock the matching controls, or start from one of these common actions.
+          </div>
+        </div>
+        <div class="selection-empty-state-actions">
+          <button type="button" id="selectionQuickAddText">Add text</button>
+          <button type="button" id="selectionQuickUploadImage">Add image</button>
+          <button type="button" id="selectionQuickAddShape">Add shape</button>
+          <button type="button" id="selectionQuickOpenGuides">Open guides</button>
+        </div>
+      </section>
       <div class="tabs">
         <button class="tab active" data-tab="design">Design</button>
         <button class="tab" data-tab="text">Text</button>
         <button class="tab" data-tab="image">Image</button>
         <button class="tab" data-tab="shape">Shape</button>
+        <button class="tab" data-tab="guides">Guides</button>
       </div>
       <div class="icon-strip">
         <button class="icon-btn" id="alignLeft" title="Align left"><i class="fa-solid fa-align-left"></i></button>
@@ -217,6 +303,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
       </div>
       <div class="divider-line"></div>
       <div class="panel-body active" id="panel-design">
+        <p class="panel-context-hint" id="panelDesignHint" hidden></p>
         <div class="block">
           <div class="form-row">
             <label>Frame Ratio</label>
@@ -330,46 +417,6 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
           <p class="selection-controls-note">Change Fabric.js object handles and selection outlines so they stay visible on dark or light artwork backgrounds.</p>
         </div>
 
-        <div class="block guide-controls-block">
-          <div class="block-head">
-            <span>Guidelines</span>
-            <span class="muted"><i class="fa-solid fa-ruler-combined"></i> <span id="guideCountChip">0</span></span>
-          </div>
-
-          <div class="guide-toolbar">
-            <button class="ghost-btn guide-toolbar-btn" id="toggleGuidesVisibility" type="button">Hide guides</button>
-            <button class="ghost-btn guide-toolbar-btn" id="toggleGuideSnap" type="button">Snap on</button>
-            <button class="ghost-btn guide-toolbar-btn" id="clearAllGuides" type="button">Clear all</button>
-          </div>
-
-          <div class="guide-defaults">
-            <div class="form-row">
-              <label>New horizontal</label>
-              <div class="color-control control-color-row compact-color-control">
-                <button class="swatch-btn js-color-trigger" data-target="horizontalGuideColor">
-                  <span id="swatch-horizontalGuideColor" style="background:#2F86FF"></span>
-                </button>
-                <input class="color-text js-color-hex" id="horizontalGuideColor" value="#2F86FF" />
-                <span class="muted guide-default-hint">Used for new guides from the top ruler</span>
-              </div>
-            </div>
-
-            <div class="form-row" style="margin-bottom:0;">
-              <label>New vertical</label>
-              <div class="color-control control-color-row compact-color-control">
-                <button class="swatch-btn js-color-trigger" data-target="verticalGuideColor">
-                  <span id="swatch-verticalGuideColor" style="background:#2F86FF"></span>
-                </button>
-                <input class="color-text js-color-hex" id="verticalGuideColor" value="#2F86FF" />
-                <span class="muted guide-default-hint">Used for new guides from the left ruler</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="guide-list" id="guideList"></div>
-          <p class="selection-controls-note">Drag from the top ruler to create a horizontal guide or from the left ruler to create a vertical guide. Select a guide on the canvas or here to edit it.</p>
-        </div>
-
         <div class="block animation-block">
           <div class="block-head"><span>Animation</span><span class="muted"><i class="fa-solid fa-wand-magic-sparkles"></i></span></div>
           <div class="form-row">
@@ -421,6 +468,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
       </div>
 
       <div class="panel-body" id="panel-text">
+        <p class="panel-context-hint" id="panelTextHint" hidden></p>
         <div class="block">
           <div class="block-head"><span>Text</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
           <div class="form-row">
@@ -478,6 +526,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
       </div>
 
       <div class="panel-body" id="panel-image">
+        <p class="panel-context-hint" id="panelImageHint" hidden></p>
         <div class="block">
           <div class="block-head"><span>Image</span><span class="muted"><i class="fa-solid fa-xmark" id="deleteImage"></i></span></div>
           <div class="quick-actions">
@@ -512,6 +561,7 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
       </div>
 
       <div class="panel-body" id="panel-shape">
+        <p class="panel-context-hint" id="panelShapeHint" hidden></p>
         <div class="block">
           <div class="block-head"><span>Add shapes</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
           <div class="shape-tools">
@@ -560,7 +610,52 @@ export const buildEditorMarkup = (editorConfig: EditorConfig) => {
           <input class="field" id="shapeRadius" type="number" value="0">
         </div>
       </div>
+
+      <div class="panel-body" id="panel-guides">
+        <p class="panel-context-hint" id="panelGuidesHint" hidden></p>
+        <div class="block guide-controls-block">
+          <div class="block-head">
+            <span>Guidelines</span>
+            <span class="muted"><i class="fa-solid fa-ruler-combined"></i> <span id="guideCountChip">0</span></span>
+          </div>
+
+          <div class="guide-toolbar">
+            <button class="ghost-btn guide-toolbar-btn" id="toggleGuidesVisibility" type="button">Hide guides</button>
+            <button class="ghost-btn guide-toolbar-btn" id="toggleGuideSnap" type="button">Snap on</button>
+            <button class="ghost-btn guide-toolbar-btn" id="clearAllGuides" type="button">Clear all</button>
+          </div>
+
+          <div class="guide-defaults">
+            <div class="form-row">
+              <label>New horizontal</label>
+              <div class="color-control control-color-row compact-color-control">
+                <button class="swatch-btn js-color-trigger" data-target="horizontalGuideColor">
+                  <span id="swatch-horizontalGuideColor" style="background:#2F86FF"></span>
+                </button>
+                <input class="color-text js-color-hex" id="horizontalGuideColor" value="#2F86FF" />
+                <span class="muted guide-default-hint">Used for new guides from the top ruler</span>
+              </div>
+            </div>
+
+            <div class="form-row" style="margin-bottom:0;">
+              <label>New vertical</label>
+              <div class="color-control control-color-row compact-color-control">
+                <button class="swatch-btn js-color-trigger" data-target="verticalGuideColor">
+                  <span id="swatch-verticalGuideColor" style="background:#2F86FF"></span>
+                </button>
+                <input class="color-text js-color-hex" id="verticalGuideColor" value="#2F86FF" />
+                <span class="muted guide-default-hint">Used for new guides from the left ruler</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-list" id="guideList"></div>
+          <p class="selection-controls-note">Drag from the top ruler to create a horizontal guide or from the left ruler to create a vertical guide. Select a guide on the canvas or here to edit it.</p>
+        </div>
+      </div>
     </aside>
+    <button class="sidebar-restore sidebar-restore-left" id="restoreLeftSidebar" type="button" title="Restore left sidebar" aria-label="Restore left sidebar" hidden><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+    <button class="sidebar-restore sidebar-restore-right" id="restoreRightSidebar" type="button" title="Restore right sidebar" aria-label="Restore right sidebar" hidden><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
   </main>
   <footer class="footerbar">
     ${isPublicMode ? '<div></div>' : '<button class="logout" id="editorLogout" type="button"><span>&rarr;</span><b>log out</b></button>'}

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" fill="none"><defs>
+    <linearGradient id="awards_jade_plaque_svg_metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#55a664"/>
+      <stop offset="58%" stop-color="#dff0e4"/>
+      <stop offset="100%" stop-color="#2d6a3f"/>
+    </linearGradient>
+    <linearGradient id="awards_jade_plaque_svg_accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#dff0e4" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="awards_jade_plaque_svg_shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="awardGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d8"/>
+      <stop offset="100%" stop-color="#d5ad34"/>
+    </linearGradient>
+    <linearGradient id="emblemGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffdf0"/>
+      <stop offset="100%" stop-color="#d4ae35"/>
+    </linearGradient>
+    <linearGradient id="shieldTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8e79c"/>
+      <stop offset="100%" stop-color="#b98b1d"/>
+    </linearGradient>
+    <linearGradient id="trophyStar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff8da"/>
+      <stop offset="100%" stop-color="#c8a43a"/>
+    </linearGradient>
+    <linearGradient id="crownMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff6cb"/>
+      <stop offset="100%" stop-color="#c79b2e"/>
+    </linearGradient>
+    <linearGradient id="crownTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d2"/>
+      <stop offset="100%" stop-color="#c99d2b"/>
+    </linearGradient>
+    <radialGradient id="footballBall" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8d8d8"/>
+    </radialGradient>
+    <linearGradient id="crystalSpire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8fd1e9" stop-opacity="0.92"/>
+    </linearGradient>
+    <radialGradient id="spikeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d7eef8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+    <g>
+      <path d="M446 828 H754 L780 904 H420 Z" fill="#2d6a3f" opacity="0.35"/>
+      <path d="M430 806 H770 L748 868 H452 Z" fill="#111111"/>
+      <path d="M468 770 H732 L712 828 H488 Z" fill="rgba(255,255,255,0.15)"/>
+      <path d="M446 168 H754 L724 818 H476 Z" fill="url(#awards_jade_plaque_svg_glass)" stroke="rgba(255,255,255,0.48)" stroke-width="6"/>
+      <path d="M446 168 H754 L724 818 H476 Z" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
+      <rect x="504" y="236" width="192" height="510" rx="28" fill="rgba(255,255,255,0.12)"/>
+      <path d="M520 184 H570 L606 812 H556 Z" fill="rgba(255,255,255,0.18)"/>
+      <rect x="492" y="290" width="216" height="390" rx="18" fill="rgba(255,255,255,0.06)"/>
+      <path d="M510 278 C540 214 560 200 600 200 C640 200 660 214 690 278" stroke="rgba(255,255,255,0.52)" stroke-width="10" stroke-linecap="round"/>
+      <rect x="524" y="194" width="152" height="88" rx="18" fill="url(#awardGold)" stroke="rgba(255,255,255,0.35)" stroke-width="5"/>
+      <rect x="520" y="786" width="160" height="34" rx="11" fill="rgba(0,0,0,0.16)"/>
+      <path d="M532 794 H668" stroke="rgba(255,255,255,0.42)" stroke-width="3" stroke-linecap="round"/>
+      <ellipse cx="600" cy="356" rx="86" ry="18" fill="rgba(255,255,255,0.18)"/>
+      <ellipse cx="600" cy="610" rx="92" ry="22" fill="rgba(255,255,255,0.1)"/>
+    </g>
+  </svg>

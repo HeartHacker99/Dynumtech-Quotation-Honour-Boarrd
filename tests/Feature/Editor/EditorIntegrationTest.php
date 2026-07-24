@@ -3,13 +3,19 @@
 namespace Tests\Feature\Editor;
 
 use App\Models\Image;
+use App\Models\Category;
 use App\Models\Slide;
 use App\Models\Template;
 use App\Models\User;
+use Database\Seeders\CategorySeeder;
+use Database\Seeders\CategoryTemplateSeeder;
+use Database\Seeders\MedalPrototypeTemplateSeeder;
 use Database\Seeders\HonourBoardTemplateSeeder;
+use Database\Seeders\PublicCatalogTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
 class EditorIntegrationTest extends TestCase
@@ -79,6 +85,182 @@ class EditorIntegrationTest extends TestCase
         $response->assertJsonMissing(['name' => 'Other Template']);
     }
 
+    public function test_editor_template_library_returns_public_medals_to_normal_users_and_hides_legacy_flat_artwork_medals(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(MedalPrototypeTemplateSeeder::class);
+        $this->seed(CategoryTemplateSeeder::class);
+
+        $user = User::factory()->create();
+        $medals = Category::query()->where('slug', 'medals')->firstOrFail();
+
+        $response = $this
+            ->actingAs($user)
+            ->getJson(route('editor.library.templates', ['category_slug' => 'medals']));
+
+        $response->assertOk();
+        $response->assertJsonCount(3, 'data');
+        $response->assertJsonPath('data.0.name', 'Round Medal');
+        $response->assertJsonPath('data.1.name', 'Shield Medal');
+        $response->assertJsonPath('data.2.name', 'Star Medal');
+        $response->assertJsonPath('filters.category_slug', 'medals');
+        $response->assertJsonMissing(['name' => 'Heritage Round Medal - Gold Finish']);
+        $response->assertJsonMissing(['name' => 'Classic Silver Medal - 55mm']);
+        $response->assertJsonMissing(['name' => 'Bronze Star Medal - 60mm']);
+    }
+
+    public function test_public_template_library_filters_out_public_legacy_artwork_templates_without_real_editable_canvas_objects(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+
+        $awards = Category::query()->where('slug', 'awards')->firstOrFail();
+
+        Template::create([
+            'name' => 'Broken Legacy Award',
+            'category_id' => $awards->id,
+            'is_global' => true,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'image', 'name' => 'award_body', 'selectable' => false, 'evented' => false],
+                    ['type' => 'group', 'name' => 'award_panel', 'selectable' => false, 'evented' => false],
+                    ['type' => 'textbox', 'name' => 'award_title', 'text' => 'Broken'],
+                ],
+            ],
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'award',
+                'editorMode' => 'flat_award_editor',
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'award_title'],
+                ],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'award_title'],
+            ],
+            'visibility' => 'public',
+            'readiness_status' => 'production_ready',
+            'is_active' => true,
+            'template_type' => 'corporate_award',
+            'editor_mode' => 'flat_award_editor',
+        ]);
+
+        $response = $this
+            ->actingAs(User::factory()->create())
+            ->getJson(route('quote-editor.library.templates', ['category_slug' => 'awards']));
+
+        $response->assertOk();
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonMissing(['name' => 'Broken Legacy Award']);
+    }
+
+    public function test_editor_template_route_exposes_medal_metadata_for_medal_templates(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $medals = Category::query()->where('slug', 'medals')->firstOrFail();
+
+        $template = Template::create([
+            'name' => 'Round Medal',
+            'description' => 'Public medal MVP template',
+            'category_id' => $medals->id,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'rect', 'name' => 'ribbon_left'],
+                    ['type' => 'rect', 'name' => 'ribbon_right'],
+                    ['type' => 'ellipse', 'name' => 'medal_body'],
+                    ['type' => 'ellipse', 'name' => 'medal_inner_ring'],
+                    ['type' => 'ellipse', 'name' => 'medal_center_badge'],
+                    ['type' => 'rect', 'name' => 'medal_logo_placeholder'],
+                    ['type' => 'textbox', 'name' => 'medal_title', 'text' => 'Award Title'],
+                    ['type' => 'textbox', 'name' => 'medal_recipient', 'text' => 'Recipient Name'],
+                    ['type' => 'textbox', 'name' => 'medal_date', 'text' => 'Date / Year'],
+                ],
+            ],
+            'template_type' => 'medal',
+            'editor_mode' => 'medal_editor',
+            'visibility' => 'public',
+            'readiness_status' => 'production_ready',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'medal',
+                'editorMode' => 'medal_editor',
+                'surface' => ['width' => 720, 'height' => 760, 'unit' => 'px'],
+                'safeArea' => ['x' => 80, 'y' => 120, 'width' => 560, 'height' => 500],
+                'vectorParts' => [
+                    ['key' => 'ribbon_left', 'type' => 'rect', 'label' => 'Ribbon left', 'locked' => false],
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'medal_title'],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true, 'object_name' => 'medal_recipient'],
+                    ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false, 'object_name' => 'medal_date'],
+                    ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false, 'object_name' => 'medal_logo_placeholder'],
+                    ['key' => 'center_badge', 'label' => 'Center badge', 'type' => 'shape', 'required' => false, 'object_name' => 'medal_center_badge'],
+                ],
+                'materialOptions' => ['gold', 'silver', 'bronze', 'antique-brass'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'medal_title'],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true, 'object_name' => 'medal_recipient'],
+                ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false, 'object_name' => 'medal_date'],
+                ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false, 'object_name' => 'medal_logo_placeholder'],
+                ['key' => 'center_badge', 'label' => 'Center badge', 'type' => 'shape', 'required' => false, 'object_name' => 'medal_center_badge'],
+            ],
+        ]);
+
+        $this->actingAs($superAdmin)
+            ->get(route('editor.templates.edit', $template))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Editor/Index')
+                ->where('editorConfig.initialTemplate.template_type', 'medal')
+                ->where('editorConfig.initialTemplate.editor_mode', 'medal_editor')
+                ->where('editorConfig.initialTemplate.visibility', 'public')
+                ->where('editorConfig.initialTemplate.readiness_status', 'production_ready')
+                ->where('editorConfig.initialTemplate.template_schema.product', 'medal')
+                ->where('editorConfig.initialTemplate.template_schema.editableZones.0.object_name', 'medal_title')
+                ->where('editorConfig.initialTemplate.editable_zones.4.object_name', 'medal_center_badge')
+                );
+    }
+
+    public function test_new_template_editor_receives_the_variant_setup_as_draft_metadata(): void
+    {
+        $this->seed(CategorySeeder::class);
+
+        $user = User::factory()->create();
+        $honourBoards = Category::query()->where('slug', 'honour-boards')->firstOrFail();
+
+        $this->actingAs($user)
+            ->get(route('editor.templates.create', [
+                'category_id' => $honourBoards->id,
+                'name' => 'Draft board',
+                'description' => 'Draft description',
+                'board_type_key' => 'traditional-wooden',
+                'board_style_key' => 'straight-top',
+                'board_size_key' => '600x1200',
+                'default_finish_key' => 'light-oak',
+                'width_mm' => 600,
+                'height_mm' => 1200,
+                'variant_size_key' => '600x1200',
+                'variant_size_label' => '600mm × 1200mm',
+                'price' => 1234,
+                'category_data' => ['source' => 'template-form'],
+            ]))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Editor/Index')
+                ->where('editorConfig.draftTemplate.name', 'Draft board')
+                ->where('editorConfig.draftTemplate.board_type_key', 'traditional-wooden')
+                ->where('editorConfig.draftTemplate.board_style_key', 'straight-top')
+                ->where('editorConfig.draftTemplate.board_size_key', '600x1200')
+                ->where('editorConfig.draftTemplate.default_finish_key', 'light-oak')
+                ->where('editorConfig.draftTemplate.width_mm', 600)
+                ->where('editorConfig.draftTemplate.height_mm', 1200)
+                ->where('editorConfig.draftTemplate.category_data.source', 'template-form')
+            );
+    }
+
     public function test_editor_template_library_can_filter_by_board_size(): void
     {
         $user = User::factory()->create();
@@ -134,17 +316,23 @@ class EditorIntegrationTest extends TestCase
     {
         $this->seed(HonourBoardTemplateSeeder::class);
 
-        $sizes = Template::query()
+        $variants = Template::query()
             ->where('board_type_key', 'traditional-wooden')
             ->where('board_style_key', 'straight-top')
             ->orderBy('board_size_key')
-            ->pluck('board_size_key')
-            ->all();
+            ->get(['board_size_key', 'width_mm', 'height_mm', 'default_finish_key', 'price', 'price_on_application'])
+            ->keyBy('board_size_key');
 
-        $this->assertContains('600x1200', $sizes);
-        $this->assertContains('1200x1200', $sizes);
-        $this->assertContains('1500x1200', $sizes);
-        $this->assertContains('1800x1200', $sizes);
+        $this->assertSame(4, $variants->count());
+        $this->assertSame(600, $variants['600x1200']->width_mm);
+        $this->assertSame(1200, $variants['600x1200']->height_mm);
+        $this->assertSame('light-oak', $variants['600x1200']->default_finish_key);
+        $this->assertSame('774.49', number_format((float) $variants['600x1200']->price, 2, '.', ''));
+        $this->assertFalse($variants['600x1200']->price_on_application);
+        $this->assertSame('994.05', number_format((float) $variants['1200x1200']->price, 2, '.', ''));
+        $this->assertSame('1148.30', number_format((float) $variants['1500x1200']->price, 2, '.', ''));
+        $this->assertSame('1225.77', number_format((float) $variants['1800x1200']->price, 2, '.', ''));
+        $this->assertFalse($variants['1800x1200']->price_on_application);
 
         Template::query()->whereNotNull('board_type_key')->whereNotNull('board_style_key')->get()->each(function (Template $template): void {
             $this->assertNotEmpty($template->board_size_key, 'Seeded template is missing a board size key.');
@@ -188,6 +376,10 @@ class EditorIntegrationTest extends TestCase
                 'board_type_key' => 'traditional-wooden',
                 'board_style_key' => 'straight-top',
                 'board_size_key' => '1800x1200',
+                'width_mm' => 1800,
+                'height_mm' => 1200,
+                'variant_size_key' => '1800x1200',
+                'variant_size_label' => '1800mm × 1200mm',
                 'default_finish_key' => 'jacobean',
                 'template_payload' => ['objects' => [['type' => 'text', 'text' => 'large']]],
                 'pricing_data' => [
@@ -203,8 +395,198 @@ class EditorIntegrationTest extends TestCase
         $this->assertDatabaseHas('templates', [
             'id' => $smallVariant->id,
             'board_size_key' => '1800x1200',
+            'variant_size_key' => '1800x1200',
             'name' => 'Straight Top 1800',
         ]);
+    }
+
+    public function test_template_publish_update_preserves_plaque_schema_and_editable_zones_when_the_editor_only_resends_canvas_payload(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $plaque = Category::query()->firstOrCreate(
+            ['slug' => 'plaque'],
+            [
+                'name' => 'Plaques',
+                'description' => 'Prototype plaque templates.',
+                'sort_order' => 4,
+                'is_active' => true,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'Prototype Plaque',
+            'description' => 'Before save',
+            'category_id' => $plaque->id,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Prototype Plaque'],
+                    ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Recipient Name'],
+                ],
+            ],
+            'template_type' => 'plaque',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'admin_only',
+            'readiness_status' => 'prototype',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'plaque',
+                'editorMode' => 'flat_award_editor',
+                'surface' => [
+                    'width' => 800,
+                    'height' => 520,
+                    'unit' => 'px',
+                ],
+                'safeArea' => [
+                    'x' => 60,
+                    'y' => 50,
+                    'width' => 680,
+                    'height' => 420,
+                ],
+                'engravingArea' => [
+                    'x' => 90,
+                    'y' => 90,
+                    'width' => 620,
+                    'height' => 340,
+                ],
+                'vectorParts' => [
+                    ['key' => 'base', 'type' => 'rect', 'label' => 'Plaque base', 'locked' => true],
+                    ['key' => 'inner_plate', 'type' => 'rect', 'label' => 'Engraving plate', 'locked' => true],
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                    ['key' => 'message', 'label' => 'Message', 'type' => 'text', 'required' => false],
+                    ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false],
+                    ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false],
+                ],
+                'materialOptions' => ['wood', 'black_wood', 'walnut', 'gold_plate', 'silver_plate'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                ['key' => 'message', 'label' => 'Message', 'type' => 'text', 'required' => false],
+                ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false],
+                ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false],
+            ],
+            'product_options' => [
+                'materialOptions' => ['wood', 'black_wood', 'walnut', 'gold_plate', 'silver_plate'],
+                'colorOptions' => [],
+            ],
+        ]);
+
+        $response = $this
+            ->actingAs($superAdmin)
+            ->putJson(route('editor.templates.update', $template), [
+                'name' => 'Prototype Plaque Updated',
+                'description' => 'After save',
+                'category_id' => $plaque->id,
+                'template_payload' => [
+                    'objects' => [
+                        ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Updated Title'],
+                        ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Updated Recipient'],
+                    ],
+                ],
+                'pricing_data' => [
+                    'default_size' => '800x520',
+                ],
+            ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.name', 'Prototype Plaque Updated')
+            ->assertJsonPath('data.template_type', 'plaque')
+            ->assertJsonPath('data.template_schema.product', 'plaque')
+            ->assertJsonPath('data.template_schema.editableZones.0.key', 'title')
+            ->assertJsonPath('data.editable_zones.4.key', 'logo');
+
+        $template->refresh();
+
+        $this->assertSame('Prototype Plaque Updated', $template->name);
+        $this->assertSame('plaque', $template->template_type);
+        $this->assertSame('flat_award_editor', $template->editor_mode);
+        $this->assertSame('admin_only', $template->visibility);
+        $this->assertSame('prototype', $template->readiness_status);
+        $this->assertTrue($template->is_active);
+        $this->assertSame('Updated Title', data_get($template->template_payload, 'objects.0.text'));
+        $this->assertSame('Updated Recipient', data_get($template->template_payload, 'objects.1.text'));
+        $this->assertSame('plaque', data_get($template->template_schema, 'product'));
+        $this->assertSame('title', data_get($template->template_schema, 'editableZones.0.key'));
+        $this->assertSame('logo', data_get($template->editable_zones, '4.key'));
+    }
+
+    public function test_template_publish_update_accepts_an_existing_plaque_template_even_when_the_payload_keeps_the_original_board_category_id(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $honourBoards = Category::query()->where('slug', 'honour-boards')->firstOrFail();
+
+        $template = Template::create([
+            'name' => 'Prototype Plaque',
+            'description' => 'Before save',
+            'category_id' => $honourBoards->id,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Prototype Plaque'],
+                    ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Recipient Name'],
+                ],
+            ],
+            'template_type' => 'plaque',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'admin_only',
+            'readiness_status' => 'prototype',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'plaque',
+                'editorMode' => 'flat_award_editor',
+                'surface' => ['width' => 800, 'height' => 520, 'unit' => 'px'],
+                'safeArea' => ['x' => 60, 'y' => 50, 'width' => 680, 'height' => 420],
+                'engravingArea' => ['x' => 90, 'y' => 90, 'width' => 620, 'height' => 340],
+                'vectorParts' => [],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                ],
+                'materialOptions' => ['wood'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+            ],
+        ]);
+
+        $response = $this
+            ->actingAs($superAdmin)
+            ->putJson(route('editor.templates.update', $template), [
+                'name' => 'Prototype Plaque Updated',
+                'description' => 'After save',
+                'template_payload' => [
+                    'objects' => [
+                        ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Updated Title'],
+                        ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Updated Recipient'],
+                    ],
+                ],
+                'pricing_data' => [
+                    'default_size' => '800x520',
+                ],
+            ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.template_type', 'plaque')
+            ->assertJsonPath('data.editor_mode', 'flat_award_editor')
+            ->assertJsonPath('data.visibility', 'admin_only')
+            ->assertJsonPath('data.readiness_status', 'prototype');
+
+        $template->refresh();
+
+        $this->assertSame('Prototype Plaque Updated', $template->name);
+        $this->assertSame('plaque', $template->template_type);
+        $this->assertSame('flat_award_editor', $template->editor_mode);
+        $this->assertSame('admin_only', $template->visibility);
+        $this->assertSame('prototype', $template->readiness_status);
+        $this->assertSame('Updated Title', data_get($template->template_payload, 'objects.0.text'));
+        $this->assertSame('Updated Recipient', data_get($template->template_payload, 'objects.1.text'));
     }
 
     public function test_template_publish_preserves_advanced_fill_metadata_on_save_and_update(): void

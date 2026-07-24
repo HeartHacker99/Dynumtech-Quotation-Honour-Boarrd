@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" fill="none"><defs>
+    <linearGradient id="medals_shield_gold_svg_metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d2a72c"/>
+      <stop offset="58%" stop-color="#f8e7a8"/>
+      <stop offset="100%" stop-color="#6d5210"/>
+    </linearGradient>
+    <linearGradient id="medals_shield_gold_svg_accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#f8e7a8" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="medals_shield_gold_svg_shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="awardGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d8"/>
+      <stop offset="100%" stop-color="#d5ad34"/>
+    </linearGradient>
+    <linearGradient id="emblemGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffdf0"/>
+      <stop offset="100%" stop-color="#d4ae35"/>
+    </linearGradient>
+    <linearGradient id="shieldTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8e79c"/>
+      <stop offset="100%" stop-color="#b98b1d"/>
+    </linearGradient>
+    <linearGradient id="trophyStar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff8da"/>
+      <stop offset="100%" stop-color="#c8a43a"/>
+    </linearGradient>
+    <linearGradient id="crownMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff6cb"/>
+      <stop offset="100%" stop-color="#c79b2e"/>
+    </linearGradient>
+    <linearGradient id="crownTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d2"/>
+      <stop offset="100%" stop-color="#c99d2b"/>
+    </linearGradient>
+    <radialGradient id="footballBall" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8d8d8"/>
+    </radialGradient>
+    <linearGradient id="crystalSpire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8fd1e9" stop-opacity="0.92"/>
+    </linearGradient>
+    <radialGradient id="spikeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d7eef8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g>
+    <path d="M420 30 C455 105 475 166 493 236 C504 279 466 315 417 300 C380 288 368 239 357 197 C341 136 314 75 282 30 Z" fill="#111111" opacity="0.96"/>
+    <path d="M780 30 C745 105 725 166 707 236 C696 279 734 315 783 300 C820 288 832 239 843 197 C859 136 886 75 918 30 Z" fill="#111111" opacity="0.96"/>
+    <path d="M498 34 C531 96 553 158 566 220 C574 256 559 293 529 316 C497 290 480 246 471 205 C458 147 434 89 396 34 Z" fill="rgba(255,255,255,0.16)"/>
+    <path d="M702 34 C669 96 647 158 634 220 C626 256 641 293 671 316 C703 290 720 246 729 205 C742 147 766 89 804 34 Z" fill="rgba(255,255,255,0.16)"/>
+    <path d="M600 168 C716 168 804 256 804 372 C804 488 716 576 600 576 C484 576 396 488 396 372 C396 256 484 168 600 168 Z" fill="url(#medals_shield_gold_svg_shadow)" opacity="0.35"/>
+    <path d="M600 178 C708 178 790 260 790 368 C790 476 708 558 600 558 C492 558 410 476 410 368 C410 260 492 178 600 178 Z" fill="url(#medals_shield_gold_svg_metal)" stroke="rgba(255,255,255,0.35)" stroke-width="8"/>
+    <path d="M600 196 C698 196 772 270 772 368 C772 466 698 540 600 540 C502 540 428 466 428 368 C428 270 502 196 600 196 Z" fill="url(#medals_shield_gold_svg_accent)" opacity="0.28"/>
+    <path d="M600 212 C689 212 758 279 758 368 C758 457 689 524 600 524 C511 524 442 457 442 368 C442 279 511 212 600 212 Z" fill="rgba(255,255,255,0.09)"/>
+    <g transform="translate(600 368)">
+      <path d="M-68 -52 H68 V-5 C68 38 36 72 0 92 C-36 72 -68 38 -68 -5 Z" fill="url(#emblemGold)"/>
+      <circle cx="0" cy="0" r="28" fill="#fff7d5" opacity="0.9"/>
+    </g>
+    <path d="M536 200 C551 178 566 162 600 162 C634 162 649 178 664 200" stroke="rgba(255,255,255,0.62)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M535 536 C555 562 577 576 600 576 C623 576 645 562 665 536" stroke="rgba(255,255,255,0.45)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M455 92 L600 88 L745 92" stroke="rgba(255,255,255,0.24)" stroke-width="6" stroke-linecap="round"/>
+    <path d="M522 106 L600 101 L678 106" stroke="rgba(0,0,0,0.12)" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  </svg>

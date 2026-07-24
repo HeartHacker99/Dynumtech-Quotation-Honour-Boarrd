@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" fill="none"><defs>
+    <linearGradient id="trophies_prestige_crown_svg_metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d9b54f"/>
+      <stop offset="58%" stop-color="#fff1bb"/>
+      <stop offset="100%" stop-color="#7a611f"/>
+    </linearGradient>
+    <linearGradient id="trophies_prestige_crown_svg_accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#fff1bb" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="trophies_prestige_crown_svg_shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="awardGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d8"/>
+      <stop offset="100%" stop-color="#d5ad34"/>
+    </linearGradient>
+    <linearGradient id="emblemGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffdf0"/>
+      <stop offset="100%" stop-color="#d4ae35"/>
+    </linearGradient>
+    <linearGradient id="shieldTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8e79c"/>
+      <stop offset="100%" stop-color="#b98b1d"/>
+    </linearGradient>
+    <linearGradient id="trophyStar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff8da"/>
+      <stop offset="100%" stop-color="#c8a43a"/>
+    </linearGradient>
+    <linearGradient id="crownMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff6cb"/>
+      <stop offset="100%" stop-color="#c79b2e"/>
+    </linearGradient>
+    <linearGradient id="crownTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d2"/>
+      <stop offset="100%" stop-color="#c99d2b"/>
+    </linearGradient>
+    <radialGradient id="footballBall" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8d8d8"/>
+    </radialGradient>
+    <linearGradient id="crystalSpire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8fd1e9" stop-opacity="0.92"/>
+    </linearGradient>
+    <radialGradient id="spikeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d7eef8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+    <g>
+      <path d="M348 834 H852 L882 904 H318 Z" fill="#7a611f" opacity="0.35"/>
+      <path d="M406 794 H794 L826 850 H374 Z" fill="#5f4b22"/>
+      <path d="M432 760 H768 L792 804 H408 Z" fill="rgba(255,255,255,0.15)"/>
+      <path d="M600 84 C616 130 634 176 650 232 C660 267 631 298 600 288 C569 298 540 267 550 232 C566 176 584 130 600 84 Z" fill="url(#trophies_prestige_crown_svg_metal)" opacity="0.85"/>
+      
+      <path d="M496 166 H704 V290 C704 420 662 520 600 596 C538 520 496 420 496 290 Z" fill="url(#crownMetal)" stroke="rgba(255,255,255,0.35)" stroke-width="6"/>
+      <path d="M520 184 H680 V286 C680 384 644 462 600 512 C556 462 520 384 520 286 Z" fill="rgba(255,255,255,0.14)"/>
+      <path d="M520 146 L552 110 L584 142 L600 92 L616 142 L648 110 L680 146 L660 194 H540 Z" fill="url(#crownTopGold)" stroke="rgba(255,255,255,0.4)" stroke-width="6"/>
+    
+      <path d="M430 794 H770" stroke="rgba(255,255,255,0.2)" stroke-width="8" stroke-linecap="round"/>
+      <path d="M440 238 H760" stroke="rgba(255,255,255,0.12)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M460 310 H740" stroke="rgba(255,255,255,0.14)" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </svg>

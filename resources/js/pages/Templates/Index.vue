@@ -19,6 +19,10 @@ type TemplateItem = {
     id: number;
     name: string;
     description: string | null;
+    category_id: number | null;
+    category_name: string | null;
+    category_slug: string | null;
+    category_icon: string | null;
     is_global: boolean;
     user_id: number | null;
     order_column: number;
@@ -30,6 +34,11 @@ type TemplateItem = {
     owner_name: string | null;
     reorder_scope_key: string;
     updated_at: string | null;
+    template_payload?: {
+        objects?: Array<Record<string, unknown>>;
+    } | null;
+    editable_zones?: Array<Record<string, unknown>> | null;
+    template_schema?: Record<string, unknown> | null;
     can_manage: boolean;
     can_move_up: boolean;
     can_move_down: boolean;
@@ -51,13 +60,22 @@ type Option = {
     name: string;
 };
 
+type CategoryOption = {
+    id: number;
+    name: string;
+    slug: string;
+    icon: string | null;
+};
+
 const props = defineProps<{
     filters: {
         search: string;
         scope: string;
         user_id: number | null;
+        category_slug: string;
     };
     scopeOptions: string[];
+    categories: CategoryOption[];
     users: Option[];
     templates: TemplatesPayload;
     isSuperAdmin: boolean;
@@ -80,6 +98,7 @@ const filters = reactive({
     search: props.filters.search,
     scope: props.filters.scope,
     user_id: props.filters.user_id?.toString() ?? '',
+    category_slug: props.filters.category_slug,
 });
 
 const viewMode = ref<'table' | 'grid'>('grid');
@@ -150,6 +169,8 @@ const applyFilters = () => {
             search: filters.search || undefined,
             scope: filters.scope === 'all' ? undefined : filters.scope,
             user_id: filters.user_id || undefined,
+            category_slug:
+                filters.category_slug === '' ? undefined : filters.category_slug,
         },
         {
             preserveState: true,
@@ -163,6 +184,7 @@ const clearFilters = () => {
     filters.search = '';
     filters.scope = 'all';
     filters.user_id = '';
+    filters.category_slug = '';
     applyFilters();
 };
 
@@ -217,17 +239,35 @@ const reorderTemplatesList = (templateIds: number[]) => {
                         </option>
                     </select>
 
-                    <select v-model="filters.scope" class="brand-select">
-                        <option
-                            v-for="scope in scopeOptions"
-                            :key="scope"
-                            :value="scope"
-                        >
-                            {{ scopeLabels[scope] ?? scope }}
-                        </option>
-                    </select>
+                        <select v-model="filters.scope" class="brand-select">
+                            <option
+                                v-for="scope in scopeOptions"
+                                :key="scope"
+                                :value="scope"
+                            >
+                                {{ scopeLabels[scope] ?? scope }}
+                            </option>
+                        </select>
 
-                    <Button @click="applyFilters">Apply</Button>
+                        <select
+                            v-model="filters.category_slug"
+                            class="brand-select"
+                        >
+                            <option value="">All categories</option>
+                            <option
+                                v-for="category in categories"
+                                :key="category.slug"
+                                :value="category.slug"
+                            >
+                                {{
+                                    category.icon
+                                        ? `${category.icon} `
+                                        : ''
+                                }}{{ category.name }}
+                            </option>
+                        </select>
+
+                        <Button @click="applyFilters">Apply</Button>
 
                     <Button variant="secondary" @click="clearFilters">
                         Reset
@@ -308,6 +348,11 @@ const reorderTemplatesList = (templateIds: number[]) => {
                                                     class="px-4 py-3 font-medium"
                                                 >
                                                     Scope
+                                                </th>
+                                                <th
+                                                    class="px-4 py-3 font-medium"
+                                                >
+                                                    Category
                                                 </th>
                                                 <th
                                                     class="px-4 py-3 font-medium"
@@ -413,15 +458,25 @@ const reorderTemplatesList = (templateIds: number[]) => {
                                                                 ? 'bg-primary/10 text-primary'
                                                                 : 'bg-secondary text-secondary-foreground'
                                                         "
-                                                    >
-                                                        {{
-                                                            findTemplate(
-                                                                item.id,
-                                                            ).is_global
+                                                        >
+                                                            {{
+                                                                findTemplate(
+                                                                    item.id,
+                                                                ).is_global
                                                                 ? 'Shared'
                                                                 : 'Private'
                                                         }}
                                                     </span>
+                                                </td>
+
+                                                <td
+                                                    class="px-4 py-4 text-muted-foreground"
+                                                >
+                                                    {{
+                                                        findTemplate(item.id)
+                                                            .category_name ||
+                                                        'Uncategorized'
+                                                    }}
                                                 </td>
 
                                                 <td

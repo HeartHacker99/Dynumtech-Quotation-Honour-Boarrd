@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next';
 import Swal from 'sweetalert2';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import type { CSSProperties } from 'vue';
 import {
     buildEditorAiRuntimeContext,
     shouldRequireConfirmationBeforeApplying,
@@ -28,6 +29,8 @@ type EditorAiAction = {
     text?: string | null;
     enabled?: boolean | null;
     quantity?: number | null;
+    count?: number | null;
+    placement?: Record<string, unknown> | null;
     orientation?: string | null;
     column?: number | null;
     mode?: string | null;
@@ -85,6 +88,8 @@ type RouteContext = {
     pathname: string;
     templateId: string | null;
     templateRevision: string | null;
+    categoryId: string | null;
+    categorySlug: string | null;
     boardTypeKey: string | null;
     boardStyleKey: string | null;
     boardSizeKey: string | null;
@@ -150,6 +155,11 @@ declare global {
             additionEntries: Array<{ year: string; name: string }>;
             requestedBoardProfile: string | null;
             selectedObject: Record<string, unknown> | null;
+            categoryId?: string | null;
+            categorySlug?: string | null;
+            categoryName?: string | null;
+            categoryData?: Record<string, unknown> | null;
+            selectedTemplate?: Record<string, unknown> | null;
         } | null;
     }
 }
@@ -168,15 +178,7 @@ const EDGE_GAP = 16;
 const DRAG_THRESHOLD = 8;
 const PANEL_DEFAULT_WIDTH = 448;
 
-const initialOpen = (() => {
-    if (typeof window === 'undefined') {
-        return true;
-    }
-
-    return window.sessionStorage.getItem(OPEN_STORAGE_KEY) !== '0';
-})();
-
-const isOpen = ref(initialOpen);
+const isOpen = ref(false);
 const prompt = ref('');
 const loading = ref(false);
 const assistantPhase = ref<'idle' | 'thinking' | 'applying'>('idle');
@@ -370,7 +372,7 @@ const normalizeViewport = () => {
 
 const buttonPosition = ref<{ x: number; y: number } | null>(null);
 
-const buttonWrapperStyle = computed(() => {
+const buttonWrapperStyle = computed<CSSProperties>(() => {
     const isCompact = viewportSize.value.width < 768;
     const gap = viewportSize.value.width < 420 ? 10 : EDGE_GAP;
     const position = buttonPosition.value ?? defaultButtonPosition();
@@ -396,7 +398,7 @@ const buttonWrapperStyle = computed(() => {
     };
 });
 
-const panelStyle = computed(() => {
+const panelStyle = computed<CSSProperties>(() => {
     const isCompact = viewportSize.value.width < 768;
     const isTiny = viewportSize.value.width < 420;
     const gap = isTiny ? 10 : EDGE_GAP;
@@ -485,39 +487,39 @@ const panelStyle = computed(() => {
 const isCompactPanel = computed(() => viewportSize.value.width < 768);
 const isTinyPanel = computed(() => viewportSize.value.width < 420);
 
-const assistantHeaderStyle = computed(() => ({
+const assistantHeaderStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.75rem' : '0.95rem 1rem 0.85rem',
     boxSizing: 'border-box',
 }));
 
-const assistantBodyStyle = computed(() => ({
+const assistantBodyStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.75rem' : '1rem',
     boxSizing: 'border-box',
 }));
 
-const assistantFooterStyle = computed(() => ({
+const assistantFooterStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.75rem' : '0.9rem 1rem 1rem',
     boxSizing: 'border-box',
 }));
 
-const historyCardStyle = computed(() => ({
+const historyCardStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.75rem' : '1rem 1rem 0.95rem',
     marginBottom: '0.75rem',
     boxSizing: 'border-box',
 }));
 
-const helperPanelStyle = computed(() => ({
+const helperPanelStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.65rem' : '0.75rem',
     boxSizing: 'border-box',
 }));
 
-const textareaInlineStyle = computed(() => ({
+const textareaInlineStyle = computed<CSSProperties>(() => ({
     padding: isTinyPanel.value ? '0.75rem' : '0.9rem 1rem',
     minHeight: isCompactPanel.value ? '5.5rem' : '6.5rem',
     boxSizing: 'border-box',
 }));
 
-const chipButtonStyle = computed(() => ({
+const chipButtonStyle = computed<CSSProperties>(() => ({
     height: 'auto',
     minHeight: isTinyPanel.value ? '1.85rem' : '2rem',
     maxWidth: '100%',
@@ -531,13 +533,13 @@ const chipButtonStyle = computed(() => ({
     boxSizing: 'border-box',
 }));
 
-const sendButtonStyle = computed(() => ({
+const sendButtonStyle = computed<CSSProperties>(() => ({
     minHeight: '2.5rem',
     padding: '0.55rem 0.95rem',
     boxSizing: 'border-box',
 }));
 
-const triggerButtonStyle = computed(() => ({
+const triggerButtonStyle = computed<CSSProperties>(() => ({
     minHeight: '3rem',
     padding: isTinyPanel.value ? '0.55rem 0.85rem' : '0.6rem 1rem',
     maxWidth: '100%',
@@ -1757,10 +1759,13 @@ const normalizeRoutePathname = (pathname: string) => {
     return normalized === '' ? '/' : normalized;
 };
 
+const isHonourBoardsCategory = (slug: string | null | undefined) =>
+    String(slug || '').trim() === 'honour-boards';
+
 const getCurrentTemplateContext = () => {
     const config = window.EDITOR_APP_CONFIG;
-    const template = config?.initialTemplate ?? null;
-    const slide = config?.initialSlide ?? null;
+    const template = (config?.initialTemplate ?? config?.draftTemplate ?? null) as Record<string, any> | null;
+    const slide = config?.initialSlide as Record<string, any> | null;
     const slidePayload = slide?.quote_payload ?? null;
     const currentTemplate = template || (slidePayload ? {
         id: slide?.template_id || null,
@@ -1773,9 +1778,17 @@ const getCurrentTemplateContext = () => {
     return {
         templateId: String(currentTemplate?.id || '').trim() || null,
         templateRevision: String(currentTemplate?.updated_at || '').trim() || null,
-        boardTypeKey: String(currentTemplate?.board_type_key || '').trim() || null,
-        boardStyleKey: String(currentTemplate?.board_style_key || '').trim() || null,
-        boardSizeKey: String(currentTemplate?.board_size_key || '').trim() || null,
+        categoryId: String(currentTemplate?.category_id || '').trim() || null,
+        categorySlug: String(currentTemplate?.category_slug || currentTemplate?.category || '').trim() || null,
+        boardTypeKey: isHonourBoardsCategory(currentTemplate?.category_slug || currentTemplate?.category)
+            ? String(currentTemplate?.board_type_key || '').trim() || null
+            : null,
+        boardStyleKey: isHonourBoardsCategory(currentTemplate?.category_slug || currentTemplate?.category)
+            ? String(currentTemplate?.board_style_key || '').trim() || null
+            : null,
+        boardSizeKey: isHonourBoardsCategory(currentTemplate?.category_slug || currentTemplate?.category)
+            ? String(currentTemplate?.board_size_key || '').trim() || null
+            : null,
     };
 };
 
@@ -1792,6 +1805,8 @@ const getEditorRouteContext = (): RouteContext => {
         pathname,
         templateId: templateMatch?.[1] ?? null,
         templateRevision: templateMatch ? templateContext.templateRevision : null,
+        categoryId: templateMatch ? templateContext.categoryId : null,
+        categorySlug: templateMatch ? templateContext.categorySlug : null,
         boardTypeKey: templateMatch ? templateContext.boardTypeKey : null,
         boardStyleKey: templateMatch ? templateContext.boardStyleKey : null,
         boardSizeKey: templateMatch ? templateContext.boardSizeKey : null,
@@ -1804,6 +1819,8 @@ const routeContextKey = (context: RouteContext | null | undefined) =>
         pathname: normalizeRoutePathname(context?.pathname || ''),
         templateId: String(context?.templateId || '').trim() || null,
         templateRevision: String(context?.templateRevision || '').trim() || null,
+        categoryId: String(context?.categoryId || '').trim() || null,
+        categorySlug: String(context?.categorySlug || '').trim() || null,
         boardTypeKey: String(context?.boardTypeKey || '').trim() || null,
         boardStyleKey: String(context?.boardStyleKey || '').trim() || null,
         boardSizeKey: String(context?.boardSizeKey || '').trim() || null,
@@ -1822,6 +1839,9 @@ const getSnapshotRouteContext = (
         | {
             id?: string | number | null;
             updated_at?: string | null;
+            category_id?: string | number | null;
+            category_slug?: string | null;
+            category_name?: string | null;
         }
         | null;
     const pricingState = (snapshot?.pricingState || null) as
@@ -1840,9 +1860,17 @@ const getSnapshotRouteContext = (
         pathname,
         templateId: templateMatch?.[1] ?? null,
         templateRevision: String(template?.updated_at || currentTemplateContext.templateRevision || '').trim() || null,
-        boardTypeKey: String(pricingState?.boardTypeKey || currentTemplateContext.boardTypeKey || '').trim() || null,
-        boardStyleKey: String(pricingState?.boardStyleKey || currentTemplateContext.boardStyleKey || '').trim() || null,
-        boardSizeKey: String(pricingState?.sizeKey || currentTemplateContext.boardSizeKey || '').trim() || null,
+        categoryId: String(template?.category_id || currentTemplateContext.categoryId || '').trim() || null,
+        categorySlug: String(template?.category_slug || currentTemplateContext.categorySlug || '').trim() || null,
+        boardTypeKey: isHonourBoardsCategory(template?.category_slug || currentTemplateContext.categorySlug)
+            ? String(pricingState?.boardTypeKey || currentTemplateContext.boardTypeKey || '').trim() || null
+            : null,
+        boardStyleKey: isHonourBoardsCategory(template?.category_slug || currentTemplateContext.categorySlug)
+            ? String(pricingState?.boardStyleKey || currentTemplateContext.boardStyleKey || '').trim() || null
+            : null,
+        boardSizeKey: isHonourBoardsCategory(template?.category_slug || currentTemplateContext.categorySlug)
+            ? String(pricingState?.sizeKey || currentTemplateContext.boardSizeKey || '').trim() || null
+            : null,
         slideId: slideId && /^\d+$/.test(slideId) ? slideId : null,
     };
 };
@@ -3264,6 +3292,7 @@ const restoreItem = async (item: HistoryItem) => {
 };
 
 onMounted(async () => {
+    window.sessionStorage.removeItem(OPEN_STORAGE_KEY);
     await restoreButtonPosition();
     normalizeViewport();
     await restorePersistedAiSessionSnapshot();

@@ -39,7 +39,22 @@ export const buildEditorAiRuntimeContext = (
     result,
     promptIntent,
     snapshot,
-) => ({
+) => {
+    const snapshotRecord = snapshot && typeof snapshot === 'object' ? snapshot : {};
+    const currentState =
+        snapshotRecord.current_state && typeof snapshotRecord.current_state === 'object'
+            ? snapshotRecord.current_state
+            : snapshotRecord.currentState && typeof snapshotRecord.currentState === 'object'
+                ? snapshotRecord.currentState
+                : snapshotRecord;
+    const selectedTemplate =
+        snapshotRecord.selected_template && typeof snapshotRecord.selected_template === 'object'
+            ? snapshotRecord.selected_template
+            : snapshotRecord.selectedTemplate && typeof snapshotRecord.selectedTemplate === 'object'
+                ? snapshotRecord.selectedTemplate
+                : null;
+
+    return {
     prompt,
     operationMode: (() => {
         const serverOperationMode = normalizeOperationMode(result.operation_mode);
@@ -74,7 +89,13 @@ export const buildEditorAiRuntimeContext = (
     selectedObject: snapshot && typeof snapshot === 'object'
         ? (snapshot.selected_object ?? null)
         : null,
-});
+    categoryId: currentState?.category_id ?? snapshotRecord.category_id ?? null,
+    categorySlug: currentState?.category_slug ?? snapshotRecord.category_slug ?? null,
+    categoryName: currentState?.category_name ?? snapshotRecord.category_name ?? null,
+    categoryData: currentState?.category_data ?? snapshotRecord.category_data ?? null,
+    selectedTemplate,
+};
+};
 
 export const shouldRequireConfirmationBeforeApplying = (
     result,

@@ -28,6 +28,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     const editorConfig = window.EDITOR_APP_CONFIG || {};
     const isTemplateMode = editorConfig.mode === 'template';
     const isPublicMode = editorConfig.mode === 'public';
+
+    function isNonHonourProductEditor(categoryOverride = '') {
+        const selectedCategory = String(
+            categoryOverride ||
+                currentTemplateCategorySlug ||
+                document.getElementById('templateCategorySelect')?.value ||
+                'honour-boards',
+        )
+            .trim()
+            .toLowerCase();
+        return [
+            'medals',
+            'medal',
+            'plaque',
+            'plaques',
+            'trophies',
+            'trophy',
+            'awards',
+            'award',
+            'corporate_award',
+        ].includes(
+            selectedCategory,
+        );
+    }
+
     let exportMenu = null;
     let exportEmailPending = false;
     let pendingExportFormat = 'pdf';
@@ -35,18 +60,50 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     let canvas = null;
     let guideManager = null;
     let currentZoom = 0.5;
+    let designWidth = 1920;
+    let designHeight = 1080;
+    let designOrientation = 'landscape';
+    let nonHonourPayloadWidth = 0;
+    let nonHonourPayloadHeight = 0;
     let history = [];
     let historyIndex = -1;
     let isRestoring = false;
     let aiMutationToken = 0;
     let activeColorField = null;
     let activeTemplateId = null;
+    const initialSlideTemplate = editorConfig.initialSlide?.template || null;
+    let currentTemplateCategorySlug = String(
+        editorConfig.initialTemplate?.category_slug ||
+            editorConfig.draftTemplate?.category_slug ||
+            editorConfig.initialSlide?.template_category_slug ||
+            initialSlideTemplate?.category_slug ||
+            'honour-boards',
+    ).trim() || 'honour-boards';
+    let currentTemplateFilterState = {};
     let currentPublishedSlide = editorConfig.initialSlide
         ? { ...editorConfig.initialSlide }
         : null;
     let currentPublishedTemplate = editorConfig.initialTemplate
         ? { ...editorConfig.initialTemplate }
         : null;
+    let activeProductTemplateEntry = initialSlideTemplate
+        ? {
+            ...initialSlideTemplate,
+            categorySlug: initialSlideTemplate.category_slug || '',
+            categoryName: initialSlideTemplate.category_name || '',
+            templatePayload: cloneSerializableValue(initialSlideTemplate.template_payload || null),
+            templateType: initialSlideTemplate.template_type || '',
+            editorMode: initialSlideTemplate.editor_mode || '',
+            categoryData: cloneSerializableValue(initialSlideTemplate.category_data || {}),
+            editableZones: cloneSerializableValue(initialSlideTemplate.editable_zones || []),
+            templateSchema: cloneSerializableValue(initialSlideTemplate.template_schema || {}),
+            productOptions: cloneSerializableValue(initialSlideTemplate.product_options || {}),
+        }
+        : null;
+    let pendingProductLogoObjectName = '';
+    if (currentPublishedTemplate?.category_slug) {
+        currentTemplateCategorySlug = String(currentPublishedTemplate.category_slug || currentTemplateCategorySlug || 'honour-boards');
+    }
     const initialTemplateRouteId = editorConfig.initialTemplateId || currentPublishedTemplate?.id || null;
     let isInitialTemplateBootstrapPending = isTemplateMode && Boolean(currentPublishedTemplate);
     let hasLoadedInitialTemplate = false;
@@ -54,6 +111,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     let remoteTemplateLibraryState = editorConfig.templateLibraryUrl ? 'loading' : 'idle';
     let remoteTemplateLibraryError = '';
     let remoteStockImages = [];
+    let remoteTemplateFilters = {};
     const honourBoardPricingState = {
         templateId: '',
         boardTypeKey: '',
@@ -68,6 +126,25 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         email: '',
         deliveryAddress: '',
     };
+    const draftTemplate = editorConfig.draftTemplate || {};
+    if (isTemplateMode) {
+        honourBoardPricingState.boardTypeKey = String(
+            draftTemplate.board_type_key || draftTemplate.boardTypeKey || '',
+        );
+        honourBoardPricingState.boardStyleKey = String(
+            draftTemplate.board_style_key || draftTemplate.boardStyleKey || '',
+        );
+        honourBoardPricingState.sizeKey = String(
+            draftTemplate.board_size_key ||
+            draftTemplate.boardSizeKey ||
+            draftTemplate.variant_size_key ||
+            draftTemplate.variantSizeKey ||
+            '',
+        );
+        honourBoardPricingState.finishKey = String(
+            draftTemplate.default_finish_key || draftTemplate.defaultFinishKey || '',
+        );
+    }
     const animationRuntime = {
         token: 0,
         items: new Map(),
@@ -87,6 +164,40 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         lineWidth: 2,
         dash: [10, 6],
     };
+
+    try {
+        const initialCategorySlug = new URL(editorConfig.templateLibraryUrl, window.location.origin)
+            .searchParams.get('category_slug');
+        if (initialCategorySlug && !editorConfig.initialTemplate?.category_slug && !editorConfig.draftTemplate?.category_slug) {
+            currentTemplateCategorySlug = initialCategorySlug;
+        }
+    } catch (_error) {
+        // Keep the honour-board default if the template URL cannot be parsed.
+    }
+
+    if (isPublicMode) {
+        currentTemplateCategorySlug = 'honour-boards';
+    }
+
+    function resolveTemplateCategoryIdentity(slug, fallbackName = '') {
+        const normalizedSlug = String(slug || '').trim() || 'honour-boards';
+
+        switch (normalizedSlug) {
+            case 'medals':
+                return { id: 2, name: 'Medals' };
+            case 'awards':
+                return { id: 3, name: 'Awards' };
+            case 'trophies':
+                return { id: 4, name: 'Trophies' };
+            case 'plaque':
+                return { id: 5, name: 'Plaques' };
+            default:
+                return {
+                    id: 1,
+                    name: String(fallbackName || 'Honour Boards').trim() || 'Honour Boards',
+                };
+        }
+    }
 
     const textSelectionTheme = {
         highlight: 'rgba(128, 128, 128, 0.35)',
@@ -118,6 +229,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         visible: false,
         activeKey: '',
         activeText: '',
+    };
+    const hoverLabelState = {
+        activeKey: '',
+        visible: false,
     };
     const cropModalState = {
         overlay: null,
@@ -152,11 +267,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     let advancedFillControlsRoot = null;
     let isBuildingAdvancedFillPanel = false;
     let currentBoardFinishTargetId = '';
+    let lastContextSwitchReason = '';
+    const sidebarLayoutStorageKey =
+        'creative-honour-editor-sidebar-layout:v2';
+    const toolbarState = {
+        lastToolbarAction: '',
+        contextualToolbarVisible: false,
+        floatingToolbarVisible: false,
+        floatingToolbarX: 0,
+        floatingToolbarY: 0,
+    };
+    const ENABLE_CONTEXTUAL_TOOLBAR = false;
+    let floatingToolbarUpdateRafId = null;
+    let floatingToolbarPortalReady = false;
+    let leftSidebarCollapsed = false;
+    let rightSidebarCollapsed = false;
+    let activeToolbarMenu = null;
     const HISTORY_LIMIT = 60;
-    const HISTORY_STORAGE_KEY = 'creativeHonourEditorHistory:v1';
-    const AI_SESSION_STORAGE_KEY = 'quoteEditorAiSessionSnapshot:v1';
-    const AI_PRICING_SNAPSHOT_STORAGE_KEY = 'quoteEditorAiPricingSnapshot:v1';
-    const AI_ACTION_LOG_STORAGE_KEY = 'quoteEditorAiActionLog:v1';
     const SERIALIZE_PROPS = Array.from(
         new Set([
             ...(window.EDITOR_TEMPLATE_PROPS || []),
@@ -198,8 +325,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             'boardFinishRegisteredAt',
             'aiGenerated',
             'generatedByAi',
+            'preview3d',
             'placeholder',
             'sample',
+            'placeholderLabel',
+            'logoPlaceholderLabel',
         ]),
     );
     const DEFAULT_ANIMATION = {
@@ -568,7 +698,12 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         honourBoardPricingState.extras,
     );
 
-    if (!honourBoardPricingState.boardTypeKey && currentPublishedTemplate) {
+    if (
+        !honourBoardPricingState.boardTypeKey &&
+        currentPublishedTemplate &&
+        String(currentPublishedTemplate.category_slug || '').trim() ===
+            'honour-boards'
+    ) {
         honourBoardPricingState.boardTypeKey = String(
             currentPublishedTemplate.board_type_key || '',
         );
@@ -603,6 +738,52 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function getAvailableTemplates() {
         return remoteTemplateEntries;
+    }
+
+    function getTemplateCategoryDefinitions() {
+        return editorConfig.templateCategories || {};
+    }
+
+    function getActiveTemplateCategoryDefinition() {
+        return (
+            getTemplateCategoryDefinitions()[currentTemplateCategorySlug] ||
+            getTemplateCategoryDefinitions()['honour-boards'] ||
+            null
+        );
+    }
+
+    function getTemplateCategoryOptions() {
+        const categories = Object.values(getTemplateCategoryDefinitions());
+        return categories;
+    }
+
+    function getActiveTemplateQuoteBuilderDefinition() {
+        return (
+            getActiveTemplateCategoryDefinition()?.quote_builder ||
+            getTemplateCategoryDefinitions()['honour-boards']?.quote_builder ||
+            {}
+        );
+    }
+
+    function setSectionVisibility(element, visible) {
+        if (!element) return;
+        element.classList.toggle('hidden', !visible);
+        element.hidden = !visible;
+        element.style.display = visible ? '' : 'none';
+    }
+
+    function getTemplateFilterLabel(key) {
+        const presentation = getActiveTemplateQuoteBuilderDefinition();
+        const overrideLabels = {
+            board_type_key: presentation.type_label,
+            board_style_key: presentation.style_label,
+            default_finish_key: presentation.finish_label,
+            board_size_key: presentation.size_label,
+            variant_size_key: presentation.size_label,
+            variant_size_label: presentation.size_label,
+        };
+
+        return overrideLabels[key] || humanizeKey(key);
     }
 
     function getAvailableStockImages() {
@@ -653,11 +834,21 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             template.board_type_key,
             template.board_style_key,
         );
+        const categorySlug = String(template.category_slug || template.category || '').trim() || 'honour-boards';
 
         return {
             id: `db-template-${template.id}`,
             name: template.name,
             category: template.is_global ? 'shared' : 'private',
+            categorySlug,
+            categoryName: template.category_name || template.category || '',
+            categoryData: cloneSerializableValue(template.category_data || {}),
+            templatePayload: cloneSerializableValue(template.template_payload || null),
+            templateType: String(template.template_type || ''),
+            editorMode: String(template.editor_mode || ''),
+            editableZones: cloneSerializableValue(template.editable_zones || []),
+            templateSchema: cloneSerializableValue(template.template_schema || {}),
+            productOptions: cloneSerializableValue(template.product_options || {}),
             thumbnail:
                 template.thumbnail_url ||
                 prototypeTemplate?.thumbnail ||
@@ -666,14 +857,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             description: template.description || '',
             boardTypeKey: template.board_type_key || '',
             boardStyleKey: template.board_style_key || '',
-            boardSizeKey: template.board_size_key || '',
+            boardSizeKey:
+                template.variant_size_key || template.board_size_key || '',
+            widthMm: Number(template.width_mm || 0) || null,
+            heightMm: Number(template.height_mm || 0) || null,
+            variantSizeKey:
+                template.variant_size_key || template.board_size_key || '',
+            variantSizeLabel:
+                template.variant_size_label ||
+                formatBoardSizeLabel(
+                    template.variant_size_key || template.board_size_key || '',
+                ),
             defaultFinishKey: template.default_finish_key || '',
-            pricingData: template.pricing_data || {},
+            price:
+                typeof template.price === 'number'
+                    ? template.price
+                    : Number.isFinite(Number(template.price))
+                        ? Number(template.price)
+                        : null,
+            priceOnApplication: Boolean(template.price_on_application),
+            pricingData: cloneSerializableValue(template.pricing_data || {}),
             hasPersistedPayload: Boolean(template.template_payload),
             prototypeTemplateId: prototypeTemplate?.id || null,
             getCanvasJSON: async (_fabric, options = {}) => {
                 if (template.template_payload) {
-                    return template.template_payload;
+                    return cloneSerializableValue(template.template_payload);
                 }
 
                 // Seeded starter boards can be metadata-only and generated at runtime.
@@ -689,9 +897,557 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     });
                 }
 
-                return template.template_payload;
+                return cloneSerializableValue(template.template_payload);
             },
         };
+    }
+
+    function getActiveProductTemplateEntry() {
+        if (activeProductTemplateEntry) return activeProductTemplateEntry;
+
+        if (currentPublishedTemplate) {
+            return createRemoteTemplateEntry(currentPublishedTemplate);
+        }
+
+        return getAvailableTemplates().find((item) => item.id === activeTemplateId) || null;
+    }
+
+    function findCanvasObjectByName(name) {
+        if (!canvas || !name) return null;
+
+        return canvas.getObjects().find((object) => String(object?.name || '') === String(name)) || null;
+    }
+
+    function getProductPanelDefinition(template) {
+        const templateType = String(template?.templateType || template?.template_type || '').trim();
+        const definitions = {
+            medal: {
+                title: 'Medal details',
+                copy: 'Personalise the medal text, shape, finish, ribbon and core colours.',
+                options: [
+                    ['Shape', 'shape', 'shapeOptions'],
+                    ['Material', 'material', 'materialOptions'],
+                    ['Finish', 'finish', 'finishOptions'],
+                    ['Ribbon', 'ribbon', 'ribbonOptions'],
+                ],
+                colors: [
+                    ['Medal Body Color', 'medal_body'],
+                    ['Inner Ring Color', 'medal_inner_ring'],
+                    ['Center Badge Color', 'medal_center_badge'],
+                ],
+            },
+            plaque: {
+                title: 'Plaque details',
+                copy: 'Personalise the engraving, style, material, finish and colours.',
+                options: [
+                    ['Style', 'style', 'styleOptions'],
+                    ['Base Material', 'material', 'materialOptions'],
+                    ['Finish', 'finish', 'finishOptions'],
+                ],
+                colors: [
+                    ['Base Color / Material', 'plaque_base'],
+                    ['Plate Color / Finish', 'plaque_plate'],
+                ],
+            },
+            trophy: {
+                title: 'Trophy details',
+                copy: 'Personalise the trophy inscription, style, material, finish and colours.',
+                options: [
+                    ['Style', 'style', 'styleOptions'],
+                    ['Material', 'material', 'materialOptions'],
+                    ['Finish', 'finish', 'finishOptions'],
+                ],
+                colors: [
+                    ['Cup Color / Finish', 'trophy_cup'],
+                    ['Base Color / Material', 'trophy_base'],
+                    ['Plate Color', 'trophy_plate'],
+                ],
+            },
+            corporate_award: {
+                title: 'Award details',
+                copy: 'Personalise the award inscription, style, material, finish and colours.',
+                options: [
+                    ['Style', 'style', 'styleOptions'],
+                    ['Material', 'material', 'materialOptions'],
+                    ['Finish', 'finish', 'finishOptions'],
+                ],
+                colors: [
+                    ['Body Color / Material', 'award_body'],
+                    ['Panel Color', 'award_panel'],
+                    ['Accent Color', 'award_accent'],
+                ],
+            },
+            award: {
+                title: 'Award details',
+                copy: 'Personalise the award inscription, style, material, finish and colours.',
+                options: [
+                    ['Style', 'style', 'styleOptions'],
+                    ['Material', 'material', 'materialOptions'],
+                    ['Finish', 'finish', 'finishOptions'],
+                ],
+                colors: [
+                    ['Body Color / Material', 'award_body'],
+                    ['Panel Color', 'award_panel'],
+                    ['Accent Color', 'award_accent'],
+                ],
+            },
+        };
+
+        return definitions[templateType] || null;
+    }
+
+    function getProductMetadataState(template = getActiveProductTemplateEntry()) {
+        const categoryData = template?.categoryData || template?.category_data || {};
+        const productOptions = template?.productOptions || template?.product_options || {};
+        const selected = productOptions.selected || productOptions.selectedOptions || {};
+
+        return {
+            ...categoryData,
+            ...selected,
+            material: selected.material || productOptions.material || categoryData.material || '',
+            finish: selected.finish || productOptions.finish || categoryData.finish || '',
+            shape: selected.shape || productOptions.shape || categoryData.shape || '',
+            style: selected.style || productOptions.style || categoryData.style || '',
+            ribbon: selected.ribbon || productOptions.ribbon || categoryData.ribbon_option || '',
+        };
+    }
+
+    function getProductOptionValues(template, optionKey, sourceKey) {
+        const schema = template?.templateSchema || template?.template_schema || {};
+        const productOptions = template?.productOptions || template?.product_options || {};
+        const candidates = [
+            productOptions[sourceKey],
+            schema[sourceKey],
+            productOptions[optionKey],
+            schema[optionKey],
+        ];
+
+        for (const candidate of candidates) {
+            const values = Array.isArray(candidate)
+                ? candidate
+                : candidate && Array.isArray(candidate.options)
+                    ? candidate.options
+                    : [];
+            const normalized = values
+                .map((value) => String(value?.value || value || '').trim())
+                .filter(Boolean);
+            if (normalized.length) return [...new Set(normalized)];
+        }
+
+        return [];
+    }
+
+    function formatProductOptionLabel(value) {
+        return String(value || '')
+            .replace(/[_-]+/g, ' ')
+            .replace(/\b\w/g, (character) => character.toUpperCase());
+    }
+
+    function setProductMetadataOption(template, optionKey, value) {
+        if (!template) return null;
+
+        const categoryData = cloneSerializableValue(
+            template.categoryData || template.category_data || {},
+        ) || {};
+        const productOptions = cloneSerializableValue(
+            template.productOptions || template.product_options || {},
+        ) || {};
+        const selected = {
+            ...(productOptions.selected || productOptions.selectedOptions || {}),
+            [optionKey]: value,
+        };
+        const categoryKey = optionKey === 'ribbon' ? 'ribbon_option' : optionKey;
+
+        categoryData[categoryKey] = value;
+        productOptions.selected = selected;
+        productOptions[optionKey] = value;
+
+        template.categoryData = categoryData;
+        template.category_data = categoryData;
+        template.productOptions = productOptions;
+        template.product_options = productOptions;
+
+        const templateId = Number(
+            template.persistedTemplateId ||
+            String(template.id || '').replace('db-template-', ''),
+        ) || null;
+        if (currentPublishedTemplate && (!templateId || Number(currentPublishedTemplate.id) === templateId)) {
+            currentPublishedTemplate.category_data = cloneSerializableValue(categoryData);
+            currentPublishedTemplate.product_options = cloneSerializableValue(productOptions);
+        }
+
+        return { categoryData, productOptions };
+    }
+
+    function getProductMaterialColor(template, value) {
+        const templateType = String(template?.templateType || template?.template_type || '').trim();
+        const palettes = {
+            gold: '#d7b34a',
+            silver: '#c6ccd4',
+            bronze: '#a96b45',
+            'antique-brass': '#9b7a3b',
+            walnut: '#5b3d26',
+            mahogany: '#6d3424',
+            black_wood: '#2f3033',
+            oak: '#b98958',
+            metal: '#c6a126',
+            resin: '#6e7883',
+            acrylic: '#d9e4e8',
+            crystal: '#d7e4ea',
+            glass: '#c6dce4',
+        };
+        const fallback = templateType === 'plaque' ? '#5b3d26' : '#c6a126';
+
+        return normalizeProductColor(palettes[String(value || '').trim()], fallback);
+    }
+
+    function getProductMaterialTargets(templateType) {
+        return {
+            medal: ['medal_body'],
+            plaque: ['plaque_base'],
+            trophy: ['trophy_cup', 'trophy_stem'],
+            corporate_award: ['award_body'],
+            award: ['award_body'],
+        }[templateType] || [];
+    }
+
+    function applyProductMetadataAppearance(template, optionKey, value) {
+        const templateType = String(template?.templateType || template?.template_type || '').trim();
+
+        if (optionKey === 'material') {
+            getProductMaterialTargets(templateType).forEach((objectName) => {
+                updateProductObjectFill(objectName, getProductMaterialColor(template, value));
+            });
+        }
+
+        if (optionKey === 'ribbon' && templateType === 'medal') {
+            const ribbonColors = {
+                'royal-blue': ['#254b8d', '#254b8d'],
+                'red-navy': ['#b23a48', '#254b8d'],
+                crimson: ['#a9283f', '#a9283f'],
+                navy: ['#254b8d', '#254b8d'],
+                red: ['#b23a48', '#b23a48'],
+                green: ['#2d7f5e', '#2d7f5e'],
+                black: ['#252525', '#252525'],
+                white: ['#f5f5f0', '#f5f5f0'],
+                'tri-colour': ['#b23a48', '#254b8d'],
+            }[String(value || '').trim()] || ['#254b8d', '#254b8d'];
+            updateProductObjectFill('ribbon_left', ribbonColors[0]);
+            updateProductObjectFill('ribbon_right', ribbonColors[1]);
+        }
+
+        if (optionKey === 'finish') {
+            const finish = String(value || '').toLowerCase();
+            const opacity = finish.includes('frost') || finish.includes('matte')
+                ? 0.84
+                : finish.includes('antique')
+                    ? 0.92
+                    : 1;
+            getProductMaterialTargets(templateType).forEach((objectName) => {
+                const object = findCanvasObjectByName(objectName);
+                if (object) object.set('opacity', opacity);
+            });
+        }
+
+        if (optionKey === 'shape' && templateType === 'medal') {
+            replaceMedalBodyShape(String(value || '').trim());
+        }
+
+        canvas?.requestRenderAll?.();
+    }
+
+    function replaceMedalBodyShape(shapeKey) {
+        if (!canvas || !window.fabric || !['round', 'shield', 'star'].includes(shapeKey)) return;
+        const source = findCanvasObjectByName('medal_body');
+        if (!source) return;
+        const bounds = getObjectBounds(source, true);
+        if (!bounds?.width || !bounds?.height) return;
+        const common = {
+            left: bounds.left,
+            top: bounds.top,
+            originX: 'left',
+            originY: 'top',
+            fill: source.fill,
+            stroke: source.stroke,
+            strokeWidth: Number(source.strokeWidth || 0),
+            opacity: Number(source.opacity ?? 1),
+            selectable: source.selectable !== false,
+            evented: source.evented !== false,
+            name: 'medal_body',
+            role: source.role,
+            material: source.material,
+            depth: source.depth,
+            layer: source.layer,
+            preview3d: cloneSerializableValue(source.preview3d || {}),
+            productShape: shapeKey,
+        };
+        let replacement;
+
+        if (shapeKey === 'round') {
+            replacement = new window.fabric.Ellipse({
+                ...common,
+                rx: bounds.width / 2,
+                ry: bounds.height / 2,
+            });
+        } else {
+            const points = shapeKey === 'star'
+                ? Array.from({ length: 10 }, (_, index) => {
+                    const angle = -Math.PI / 2 + (index * Math.PI) / 5;
+                    const radius = index % 2 === 0 ? 0.5 : 0.22;
+                    return {
+                        x: bounds.width / 2 + Math.cos(angle) * bounds.width * radius,
+                        y: bounds.height / 2 + Math.sin(angle) * bounds.height * radius,
+                    };
+                })
+                : [
+                    { x: bounds.width * 0.5, y: 0 },
+                    { x: bounds.width * 0.92, y: bounds.height * 0.2 },
+                    { x: bounds.width * 0.82, y: bounds.height * 0.82 },
+                    { x: bounds.width * 0.5, y: bounds.height },
+                    { x: bounds.width * 0.18, y: bounds.height * 0.82 },
+                    { x: bounds.width * 0.08, y: bounds.height * 0.2 },
+                ];
+            replacement = new window.fabric.Polygon(points, common);
+        }
+
+        replacement.preview3d = {
+            ...(source.preview3d || {}),
+            shape: shapeKey,
+        };
+        const active = canvas.getActiveObject?.() === source;
+        replaceCanvasObjectPreservingStack(source, replacement);
+        if (active) canvas.setActiveObject(replacement);
+        replacement.setCoords?.();
+    }
+
+    function normalizeProductColor(value, fallback = '#808080') {
+        const color = String(value || '').trim();
+        return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+    }
+
+    function updateProductTextObject(objectName, value) {
+        const object = findCanvasObjectByName(objectName);
+        if (!object || !['text', 'textbox', 'i-text'].includes(String(object.type || ''))) return;
+
+        object.set('text', String(value ?? ''));
+        refreshTextObjectLayout(object);
+        updateObjectCoords(object);
+        canvas.requestRenderAll();
+    }
+
+    function updateProductObjectFill(objectName, value) {
+        const object = findCanvasObjectByName(objectName);
+        if (!object || String(object.type || '') === 'image') return;
+
+        object.set('fill', normalizeProductColor(value));
+        updateObjectCoords(object);
+        canvas.requestRenderAll();
+    }
+
+    function renderProductDetailsPanel(template = getActiveProductTemplateEntry()) {
+        const panel = document.getElementById('productDetailsPanel');
+        const title = document.getElementById('productDetailsTitle');
+        const copy = document.getElementById('productDetailsCopy');
+        const fields = document.getElementById('productDetailsFields');
+        const definition = getProductPanelDefinition(template);
+
+        if (!panel || !title || !copy || !fields) return;
+
+        fields.replaceChildren();
+        panel.hidden = !definition;
+        if (!definition) return;
+
+        title.textContent = definition.title;
+        copy.textContent = definition.copy;
+
+        const metadata = getProductMetadataState(template);
+        definition.options.forEach(([labelText, optionKey, sourceKey]) => {
+            const options = getProductOptionValues(template, optionKey, sourceKey);
+            if (!options.length) return;
+
+            const wrapper = document.createElement('label');
+            wrapper.className = 'product-details-field';
+            const label = document.createElement('span');
+            label.textContent = labelText;
+            const select = document.createElement('select');
+            select.dataset.productOption = optionKey;
+            options.forEach((optionValue) => {
+                const option = document.createElement('option');
+                option.value = optionValue;
+                option.textContent = formatProductOptionLabel(optionValue);
+                select.appendChild(option);
+            });
+            const currentValue = String(metadata[optionKey] || '').trim();
+            if (currentValue && options.includes(currentValue)) {
+                select.value = currentValue;
+            }
+            select.addEventListener('change', () => {
+                setProductMetadataOption(template, optionKey, select.value);
+                applyProductMetadataAppearance(template, optionKey, select.value);
+                saveState();
+            });
+            wrapper.append(label, select);
+            fields.appendChild(wrapper);
+        });
+
+        const zones = Array.isArray(template?.editableZones)
+            ? template.editableZones
+            : Array.isArray(template?.editable_zones)
+                ? template.editable_zones
+                : [];
+
+        zones.forEach((zone) => {
+            const objectName = String(zone?.object_name || '').trim();
+            const object = findCanvasObjectByName(objectName);
+            if (!objectName || !object) return;
+
+            const wrapper = document.createElement('label');
+            wrapper.className = 'product-details-field';
+            const label = document.createElement('span');
+            label.textContent = String(zone.label || zone.key || 'Field');
+            wrapper.appendChild(label);
+
+            if (zone.type === 'text') {
+                const input = zone.key === 'message'
+                    ? document.createElement('textarea')
+                    : document.createElement('input');
+                if (input instanceof HTMLInputElement) input.type = 'text';
+                input.value = String(object.text || '');
+                input.dataset.productObjectName = objectName;
+                input.addEventListener('input', () => updateProductTextObject(objectName, input.value));
+                input.addEventListener('change', saveState);
+                wrapper.appendChild(input);
+                fields.appendChild(wrapper);
+                return;
+            }
+
+            if (['logo', 'image'].includes(String(zone.type || ''))) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'product-logo-replace';
+                button.textContent = String(object.type || '') === 'image' ? 'Replace Logo' : 'Choose Logo';
+                button.addEventListener('click', () => {
+                    pendingProductLogoObjectName = objectName;
+                    document.getElementById('imageUpload')?.click();
+                });
+                wrapper.appendChild(button);
+                fields.appendChild(wrapper);
+            }
+        });
+
+        definition.colors.forEach(([labelText, objectName]) => {
+            const object = findCanvasObjectByName(objectName);
+            if (!object) return;
+
+            const wrapper = document.createElement('label');
+            wrapper.className = 'product-details-field';
+            const label = document.createElement('span');
+            label.textContent = labelText;
+            const row = document.createElement('div');
+            row.className = 'product-details-color-row';
+            const picker = document.createElement('input');
+            picker.type = 'color';
+            picker.value = normalizeProductColor(object.fill);
+            picker.dataset.productObjectName = objectName;
+            const value = document.createElement('input');
+            value.type = 'text';
+            value.value = picker.value.toUpperCase();
+            picker.addEventListener('input', () => {
+                value.value = picker.value.toUpperCase();
+                updateProductObjectFill(objectName, picker.value);
+            });
+            picker.addEventListener('change', saveState);
+            value.addEventListener('change', () => {
+                const next = normalizeProductColor(value.value, picker.value);
+                picker.value = next;
+                value.value = next.toUpperCase();
+                updateProductObjectFill(objectName, next);
+                saveState();
+            });
+            row.append(picker, value);
+            wrapper.append(label, row);
+            fields.appendChild(wrapper);
+        });
+    }
+
+    function getMatchingTemplateVariants(options = {}) {
+        const normalizedTypeKey = String(
+            options.boardTypeKey ?? honourBoardPricingState.boardTypeKey ?? '',
+        ).trim();
+        const normalizedStyleKey = String(
+            options.boardStyleKey ?? honourBoardPricingState.boardStyleKey ?? '',
+        ).trim();
+        const requestedFinishKey = String(
+            options.finishKey ?? honourBoardPricingState.finishKey ?? '',
+        ).trim();
+        const normalizedFinishKey = requestedFinishKey
+            ? normalizeBoardFinishKey(requestedFinishKey)
+            : '';
+
+        let candidates = getAvailableTemplates().filter(
+            (template) =>
+                template.boardTypeKey === normalizedTypeKey &&
+                template.boardStyleKey === normalizedStyleKey,
+        );
+
+        if (normalizedFinishKey) {
+            candidates = candidates.filter(
+                (template) =>
+                    normalizeBoardFinishKey(template.defaultFinishKey || '') ===
+                    normalizedFinishKey,
+            );
+        }
+
+        return candidates.sort((left, right) => {
+            const leftWidth = Number(left.widthMm || 0);
+            const rightWidth = Number(right.widthMm || 0);
+            if (leftWidth !== rightWidth) {
+                return leftWidth - rightWidth;
+            }
+
+            const leftHeight = Number(left.heightMm || 0);
+            const rightHeight = Number(right.heightMm || 0);
+            if (leftHeight !== rightHeight) {
+                return leftHeight - rightHeight;
+            }
+
+            return String(
+                left.variantSizeKey || left.boardSizeKey || '',
+            ).localeCompare(
+                String(right.variantSizeKey || right.boardSizeKey || ''),
+            );
+        });
+    }
+
+    function buildTemplateVariantSizeEntries(options = {}) {
+        const variants = getMatchingTemplateVariants(options);
+        const entries = {};
+
+        variants.forEach((template) => {
+            const sizeKey = normalizeBoardSizeKey(
+                template.variantSizeKey || template.boardSizeKey || '',
+            );
+            if (!sizeKey || entries[sizeKey]) {
+                return;
+            }
+
+            entries[sizeKey] = {
+                label:
+                    template.variantSizeLabel ||
+                    formatBoardSizeLabel(sizeKey),
+                price: template.priceOnApplication
+                    ? 'POA'
+                    : Number.isFinite(Number(template.price))
+                        ? Number(template.price)
+                        : 'POA',
+                templateId: template.id,
+                widthMm: Number(template.widthMm || 0) || null,
+                heightMm: Number(template.heightMm || 0) || null,
+                priceOnApplication: Boolean(template.priceOnApplication),
+            };
+        });
+
+        return entries;
     }
 
     async function syncRemoteTemplates() {
@@ -704,6 +1460,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         try {
             const requestUrl = buildTemplateLibraryRequestUrl();
             logTemplateSizeHydration('sidebar-fetch', {
+                categorySlug: currentTemplateCategorySlug || '',
                 boardTypeKey: honourBoardPricingState.boardTypeKey || '',
                 boardStyleKey: honourBoardPricingState.boardStyleKey || '',
                 boardSizeKey: honourBoardPricingState.sizeKey || '',
@@ -713,14 +1470,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             remoteTemplateEntries = Array.isArray(response.data)
                 ? response.data.map(createRemoteTemplateEntry)
                 : [];
+            remoteTemplateFilters =
+                response && typeof response.filters === 'object' && response.filters
+                    ? response.filters
+                    : {};
             logTemplateSizeHydration('sidebar-response', {
+                categorySlug: currentTemplateCategorySlug || '',
                 boardTypeKey: honourBoardPricingState.boardTypeKey || '',
                 boardStyleKey: honourBoardPricingState.boardStyleKey || '',
                 boardSizeKey: honourBoardPricingState.sizeKey || '',
                 templateCount: remoteTemplateEntries.length,
             });
             renderTemplateSidebar();
-            setupHonourBoardPricingPanel({ preserveCurrentSizeKey: true });
+            renderTemplateCategoryControls();
+            renderTemplateFilterControls();
+            if (currentTemplateCategorySlug === 'honour-boards') {
+                setupHonourBoardPricingPanel({ preserveCurrentSizeKey: true });
+            }
         } catch (error) {
             remoteTemplateLibraryState = 'error';
             remoteTemplateLibraryError =
@@ -733,17 +1499,39 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function buildTemplateLibraryRequestUrl() {
         const url = new URL(editorConfig.templateLibraryUrl, window.location.origin);
+        const availableCategorySlugs = getTemplateCategoryOptions()
+            .map((category) => String(category.slug || '').trim())
+            .filter(Boolean);
+        const categorySlug = availableCategorySlugs.includes(currentTemplateCategorySlug)
+            ? currentTemplateCategorySlug
+            : (availableCategorySlugs[0] || 'honour-boards');
+        url.searchParams.set('category_slug', categorySlug);
 
-        if (honourBoardPricingState.boardTypeKey) {
+        if (
+            categorySlug === 'honour-boards' &&
+            honourBoardPricingState.boardTypeKey
+        ) {
             url.searchParams.set('board_type_key', honourBoardPricingState.boardTypeKey);
         }
 
-        if (honourBoardPricingState.boardStyleKey) {
-            url.searchParams.set('board_style_key', honourBoardPricingState.boardStyleKey);
-        }
+        if (categorySlug === 'honour-boards') {
+            if (honourBoardPricingState.boardStyleKey) {
+                url.searchParams.set('board_style_key', honourBoardPricingState.boardStyleKey);
+            }
 
-        if (honourBoardPricingState.sizeKey) {
-            url.searchParams.set('board_size_key', honourBoardPricingState.sizeKey);
+            if (honourBoardPricingState.sizeKey) {
+                url.searchParams.set('board_size_key', honourBoardPricingState.sizeKey);
+            }
+
+            if (honourBoardPricingState.finishKey) {
+                url.searchParams.set('default_finish_key', honourBoardPricingState.finishKey);
+            }
+        } else {
+            Object.entries(currentTemplateFilterState || {}).forEach(([key, value]) => {
+                if (value) {
+                    url.searchParams.set(key, value);
+                }
+            });
         }
 
         return `${url.pathname}${url.search}`;
@@ -840,7 +1628,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     const BOARD_FINISH_ALIAS_MAP = {
         clear: 'clear',
-        'glass': 'clear',
+        glass: 'clear',
         'clear glass': 'clear',
         'glass clear': 'clear',
         'frosted green edge': 'frosted-green-edge',
@@ -906,31 +1694,21 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             return compact;
         }
 
-        if (BOARD_FINISH_ALIAS_MAP[normalized]) {
-            return BOARD_FINISH_ALIAS_MAP[normalized];
-        }
-
-        if (BOARD_FINISH_ALIAS_MAP[compact]) {
-            return BOARD_FINISH_ALIAS_MAP[compact];
-        }
-
-        if (normalized.includes('clear') || normalized.includes('glass')) {
-            return 'clear';
-        }
-
-        if (normalized.includes('frost')) {
-            return 'frosted-green-edge';
-        }
-
-        if (normalized.includes('dark') || normalized.includes('jacobean')) {
-            return 'dark-oak';
-        }
-
-        if (normalized.includes('mid') || normalized.includes('oak')) {
-            return 'mid-oak';
-        }
-
-        return getDefaultBoardFinishKeyForBoardType(boardTypeKey);
+        return (
+            BOARD_FINISH_ALIAS_MAP[normalized] ||
+            BOARD_FINISH_ALIAS_MAP[compact] ||
+            (normalized.includes('clear') || normalized.includes('glass')
+                ? 'clear'
+                : null) ||
+            (normalized.includes('frost')
+                ? 'frosted-green-edge'
+                : null) ||
+            (normalized.includes('dark') || normalized.includes('jacobean')
+                    ? 'dark-oak'
+                    : normalized.includes('mid') || normalized.includes('oak')
+                        ? 'mid-oak'
+                        : getDefaultBoardFinishKeyForBoardType(boardTypeKey))
+        );
     }
 
     function getBoardFinishExtraKey(finishKey) {
@@ -1117,7 +1895,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (jsonDetected) return jsonDetected;
         if (templateDetected) return templateDetected;
 
-        return 'light-oak';
+        return getDefaultBoardFinishKeyForBoardType();
     }
 
     function getPricingFinishEntries(pricingData = getPricingData()) {
@@ -1179,17 +1957,16 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function getSelectedBoardFinishCanonicalKey(
         finishKey = honourBoardPricingState.finishKey,
         extras = honourBoardPricingState.extras,
-        boardTypeKey = honourBoardPricingState.boardTypeKey,
     ) {
-        const canonicalFromFinish = normalizeBoardFinishKey(finishKey, boardTypeKey);
-        if (canonicalFromFinish) {
+        const canonicalFromFinish = normalizeBoardFinishKey(finishKey);
+        if (canonicalFromFinish && canonicalFromFinish !== 'light-oak') {
             return canonicalFromFinish;
         }
 
         return (
             getActiveBoardFinishCanonicalFromExtras(extras || {}) ||
             canonicalFromFinish ||
-            getDefaultBoardFinishKeyForBoardType(boardTypeKey)
+            'light-oak'
         );
     }
 
@@ -1251,20 +2028,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const sourceExtras = getSanitizedExtrasState(
             options.extras || honourBoardPricingState.extras || {},
         );
-        const boardTypeKey =
-            String(options.boardTypeKey || honourBoardPricingState.boardTypeKey || '').trim() || honourBoardPricingState.boardTypeKey;
         const requestedRawFinishKey = String(
             options.finishKey ?? honourBoardPricingState.finishKey ?? '',
         ).trim();
+        const boardTypeKey =
+            String(options.boardTypeKey || honourBoardPricingState.boardTypeKey || '').trim() ||
+            honourBoardPricingState.boardTypeKey;
         const requestedCanonicalFinishKey = requestedRawFinishKey
             ? normalizeBoardFinishKey(requestedRawFinishKey, boardTypeKey)
             : null;
         const activeCanonicalFromExtras =
             getActiveBoardFinishCanonicalFromExtras(sourceExtras);
         const nextCanonicalFinishKey =
-            requestedCanonicalFinishKey ||
-            activeCanonicalFromExtras ||
-            getDefaultBoardFinishKeyForBoardType(boardTypeKey);
+            requestedCanonicalFinishKey === getDefaultBoardFinishKeyForBoardType(boardTypeKey)
+                ? getDefaultBoardFinishKeyForBoardType(boardTypeKey)
+                : requestedCanonicalFinishKey ||
+                  activeCanonicalFromExtras ||
+                  getDefaultBoardFinishKeyForBoardType(boardTypeKey);
         const nextRawFinishKey = resolveBoardFinishRawKey(
             nextCanonicalFinishKey,
             pricingData,
@@ -1289,7 +2069,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const previousRawFinishKey = String(honourBoardPricingState.finishKey || '');
         const previousCanonicalFinishKey =
             honourBoardPricingState.selectedFinishKey ||
-            getSelectedBoardFinishCanonicalKey(previousRawFinishKey, sourceExtras, boardTypeKey);
+            getSelectedBoardFinishCanonicalKey(previousRawFinishKey, sourceExtras);
 
         honourBoardPricingState.selectedFinishKey = nextCanonicalFinishKey;
         honourBoardPricingState.finishKey = nextRawFinishKey || '';
@@ -1749,11 +2529,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         const normalizedSizeKey = normalizeBoardSizeKey(sizeKey);
-        const candidates = getAvailableTemplates().filter(
-            (template) =>
-                template.boardTypeKey === normalizedTypeKey &&
-                template.boardStyleKey === normalizedStyleKey,
-        );
+        const candidates = getMatchingTemplateVariants({
+            boardTypeKey: normalizedTypeKey,
+            boardStyleKey: normalizedStyleKey,
+            finishKey: options.finishKey,
+        });
 
         if (!candidates.length) {
             return null;
@@ -1762,7 +2542,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (normalizedSizeKey) {
             const exactMatch = candidates.find(
                 (template) =>
-                    normalizeBoardSizeKey(template.boardSizeKey) ===
+                    normalizeBoardSizeKey(
+                        template.variantSizeKey || template.boardSizeKey,
+                    ) ===
                     normalizedSizeKey,
             );
 
@@ -1771,10 +2553,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
         }
 
+        if (!normalizedSizeKey) {
+            return candidates[0] || null;
+        }
+
         if (options.allowLegacyFallback) {
             return (
                 candidates.find(
-                    (template) => !normalizeBoardSizeKey(template.boardSizeKey),
+                    (template) =>
+                        !normalizeBoardSizeKey(
+                            template.variantSizeKey || template.boardSizeKey,
+                        ),
                 ) || null
             );
         }
@@ -1793,6 +2582,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             boardStyleKey,
             sizeKey,
             {
+                finishKey:
+                    options.finishKey ?? honourBoardPricingState.finishKey,
                 allowLegacyFallback: options.allowLegacyFallback === true,
             },
         );
@@ -1828,7 +2619,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             ) ||
             remoteTemplateEntries.find(
                 (template) =>
@@ -1913,26 +2707,16 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function resolveSizeEntries() {
-        const pricingData = getPricingData();
-        if (
-            pricingData.sizes &&
-            typeof pricingData.sizes === 'object' &&
-            Object.keys(pricingData.sizes).length
-        ) {
-            return pricingData.sizes;
+        const templateVariantEntries = buildTemplateVariantSizeEntries({
+            boardTypeKey: honourBoardPricingState.boardTypeKey,
+            boardStyleKey: honourBoardPricingState.boardStyleKey,
+            finishKey: honourBoardPricingState.finishKey,
+        });
+
+        if (Object.keys(templateVariantEntries).length) {
+            return templateVariantEntries;
         }
-
-        const sizesByFinish = pricingData.sizes_by_finish || null;
-
-        if (sizesByFinish && typeof sizesByFinish === 'object') {
-            return (
-                sizesByFinish[honourBoardPricingState.finishKey] ||
-                Object.values(sizesByFinish)[0] ||
-                {}
-            );
-        }
-
-        return pricingData.sizes || {};
+        return {};
     }
 
     function resolvePreferredSizeKey(sizes) {
@@ -1960,6 +2744,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function resolveQuoteTotals() {
         const pricingData = getPricingData();
+        const selectedTemplate = getSelectedTemplatePricing();
         const sizeEntries = resolveSizeEntries();
         const size = sizeEntries[honourBoardPricingState.sizeKey] || null;
         const effectiveExtras = getEffectiveExtrasState();
@@ -1999,8 +2784,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const deliveryTotal = deliveryOption
             ? Number(deliveryOption.price || 0)
             : 0;
+        const selectedTemplatePrice = selectedTemplate
+            ? Number(selectedTemplate.price || 0)
+            : 0;
+        const selectedTemplateIsPOA = Boolean(
+            selectedTemplate?.priceOnApplication,
+        );
         const baseTotal =
-            size && size.price !== 'POA' ? Number(size.price || 0) : 0;
+            size && size.price !== 'POA'
+                ? Number(size.price || 0)
+                : (!size && selectedTemplatePrice > 0
+                    ? selectedTemplatePrice
+                    : 0);
 
         return {
             pricingData,
@@ -2009,7 +2804,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             extrasTotal,
             deliveryOption,
             deliveryTotal,
-            isPOA: size && size.price === 'POA',
+            isPOA: size ? size.price === 'POA' : selectedTemplateIsPOA,
             total:
                 size && size.price === 'POA'
                     ? null
@@ -3718,9 +4513,26 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
         const existingEntries = extractEntriesFromBoardColumns();
         const columnCount = normalizeAiColumnCount(action);
+        const promptTextLower = String(promptText || '').toLowerCase();
+        const dividerColor = promptTextLower.includes('black') && /divider|dividing line|separator|line/.test(promptTextLower)
+            ? '#000000'
+            : promptTextLower.includes('gold') && /divider|dividing line|separator|line/.test(promptTextLower)
+                ? '#D4AF37'
+                : promptTextLower.includes('blue') && /divider|dividing line|separator|line/.test(promptTextLower)
+                    ? '#2563EB'
+                    : null;
 
         removeBoardColumnObjects();
         createAiHonourBoardColumns({ ...action, columns: columnCount }, boardBounds);
+
+        if (dividerColor) {
+            canvas.getObjects()
+                .filter((object) => /^column-divider-\d+$/i.test(String(object?.name || '')))
+                .forEach((divider) => {
+                    divider.set({ stroke: dividerColor });
+                    updateObjectCoords(divider);
+                });
+        }
 
         if (existingEntries.length) {
             replaceEntriesInBoardColumns(existingEntries, {
@@ -4368,7 +5180,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const previousTop = Number(textObject.top || 0);
         const previousOriginX = String(textObject.originX || '');
         const previousOriginY = String(textObject.originY || '');
-        const promptText = String(runtimeContext?.prompt || '').toLowerCase();
 
         textObject.set({
             text: nextText,
@@ -4380,42 +5191,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     ? null
                     : getAiZoneBounds(canonicalTarget),
         });
-
-        let mirroredChanged = false;
-        const shouldMirrorWinnerColumnStyle =
-            runtimeContext?.isColumnDataRequest &&
-            /\b(name|names|year|years|date|dates)\b/.test(promptText) &&
-            (/^names-column-\d+$/.test(canonicalTarget) || /^years-column-\d+$/.test(canonicalTarget));
-
-        if (shouldMirrorWinnerColumnStyle) {
-            const pairedTarget = canonicalTarget.startsWith('names-')
-                ? canonicalTarget.replace(/^names-/, 'years-')
-                : canonicalTarget.replace(/^years-/, 'names-');
-            const pairedObjects = findCanvasObjectsByAiTarget(pairedTarget);
-
-            pairedObjects.forEach((pairedObject) => {
-                if (!pairedObject || pairedObject === textObject) return;
-
-                const beforeSize = Number(pairedObject.fontSize || 0);
-                const beforeFill = String(pairedObject.fill || '');
-                const beforeFamily = String(pairedObject.fontFamily || '');
-                const beforeWeight = String(pairedObject.fontWeight || '');
-                applyAiTextStyle(pairedObject, action.style || {});
-                updateObjectCoords(pairedObject);
-                mirroredChanged =
-                    mirroredChanged ||
-                    beforeSize !== Number(pairedObject.fontSize || 0) ||
-                    beforeFill !== String(pairedObject.fill || '') ||
-                    beforeFamily !== String(pairedObject.fontFamily || '') ||
-                    beforeWeight !== String(pairedObject.fontWeight || '');
-            });
-        }
-
         canvas.setActiveObject(textObject);
         updateObjectCoords(textObject);
         updateSelectionUI();
 
-        const changed =
+        return (
             previousText !== String(textObject.text || '') ||
             previousFontSize !== Number(textObject.fontSize || 0) ||
             previousFontWeight !== String(textObject.fontWeight || '') ||
@@ -4425,14 +5205,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             previousLeft !== Number(textObject.left || 0) ||
             previousTop !== Number(textObject.top || 0) ||
             previousOriginX !== String(textObject.originX || '') ||
-            previousOriginY !== String(textObject.originY || '') ||
-            mirroredChanged;
-
-        if (!changed && action.type === 'update_text') {
-            return true;
-        }
-
-        return changed;
+            previousOriginY !== String(textObject.originY || '')
+        );
     }
 
     async function applyAiRemoveAction(action, warnings) {
@@ -4689,50 +5463,184 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         return false;
     }
 
+    function resolveDividerActionCount(action) {
+        const rawCount = action?.count ?? action?.quantity ?? action?.value?.count ?? 1;
+        const count = Number(rawCount);
+
+        if (!Number.isFinite(count) || count <= 0) {
+            return 1;
+        }
+
+        return Math.max(1, Math.min(10, Math.round(count)));
+    }
+
+    function resolveDividerActionMode(action, safeOrientation) {
+        const placement = action && typeof action === 'object' && action.placement && typeof action.placement === 'object'
+            ? action.placement
+            : {};
+        const mode = String(placement.mode || '').trim().toLowerCase();
+
+        if (['between_columns', 'between_rows', 'after_item', 'before_item', 'under_heading', 'auto'].includes(mode)) {
+            return mode;
+        }
+
+        if (safeOrientation === 'horizontal') {
+            return 'under_heading';
+        }
+
+        return 'between_columns';
+    }
+
+    function getDividerColumnBoxesForAction(action) {
+        const columnObjects = sortWinnerColumnsByHeading(getBoardColumnObjects());
+        const boardBounds = getBoardRenderBounds();
+
+        if (!boardBounds || columnObjects.length < 2) {
+            return { fromBox: null, toBox: null };
+        }
+
+        const boxes = computeWinnerColumnBoxes(boardBounds, columnObjects.length);
+        const placement = action && typeof action === 'object' && action.placement && typeof action.placement === 'object'
+            ? action.placement
+            : {};
+        const fromColumn = Number(placement.fromColumn || placement.from_column || 1);
+        const toColumn = Number(placement.toColumn || placement.to_column || fromColumn + 1);
+        const safeFrom = Number.isFinite(fromColumn) ? Math.max(1, Math.min(columnObjects.length - 1, Math.round(fromColumn))) : 1;
+        const safeTo = Number.isFinite(toColumn) ? Math.max(safeFrom + 1, Math.min(columnObjects.length, Math.round(toColumn))) : Math.min(columnObjects.length, safeFrom + 1);
+
+        return {
+            fromBox: boxes[safeFrom - 1] || null,
+            toBox: boxes[safeTo - 1] || null,
+        };
+    }
+
+    function resolveDividerLinePlacement(action, safeOrientation, index, totalCount) {
+        const contentBounds = getBoardContentBounds() || getBoardRenderBounds() || {
+            left: 0,
+            top: 0,
+            width: canvas?.getWidth?.() || 0,
+            height: canvas?.getHeight?.() || 0,
+        };
+        const placement = action && typeof action === 'object' && action.placement && typeof action.placement === 'object'
+            ? action.placement
+            : {};
+        const mode = resolveDividerActionMode(action, safeOrientation);
+        const spread = totalCount > 1
+            ? Math.min(18, Math.max(6, Math.round((safeOrientation === 'horizontal' ? contentBounds.height : contentBounds.width) * 0.012)))
+            : 0;
+        const offset = (index - ((totalCount - 1) / 2)) * spread;
+
+        if (safeOrientation === 'vertical') {
+            const dividerLength = Math.max(120, Math.round((contentBounds.height || 0) - 24));
+            let left = Math.round((contentBounds.left || 0) + ((contentBounds.width || 0) / 2) + offset);
+            let top = Math.round((contentBounds.top || 0) + 12);
+
+            if (mode === 'between_columns') {
+                const { fromBox, toBox } = getDividerColumnBoxesForAction(action);
+                if (fromBox && toBox) {
+                    const fromRight = Number(fromBox.left || 0) + Number(fromBox.width || 0);
+                    const toLeft = Number(toBox.left || 0);
+                    left = Math.round(((fromRight + toLeft) / 2) + offset);
+                    top = Math.round(Number(fromBox.top || contentBounds.top || 0));
+                    return {
+                        left,
+                        top,
+                        length: Math.max(120, Math.round(Math.min(Number(fromBox.height || dividerLength), Number(toBox.height || dividerLength)))),
+                    };
+                }
+            }
+
+            return { left, top, length: dividerLength };
+        }
+
+        const dividerLength = Math.max(120, Math.round((contentBounds.width || 0) - 24));
+        let left = Math.round((contentBounds.left || 0) + 12);
+        let top = Math.round((contentBounds.top || 0) + Math.max(24, (contentBounds.height || 0) * 0.12) + offset);
+
+        if (mode === 'under_heading') {
+            const headingRule = getBoardObjectByRole('board-rule');
+            const headingBounds = getObjectBounds(headingRule, true);
+            if (headingBounds) {
+                top = Math.round(headingBounds.top + headingBounds.height + 16 + offset);
+            }
+        } else if ((mode === 'after_item' || mode === 'before_item' || mode === 'between_rows') && filled(placement.targetText)) {
+            const target = findCanvasObjectsByAiTarget(normalizeAiTarget(String(placement.targetText), String(placement.targetText)))[0] || null;
+            const targetBounds = getObjectBounds(target, true);
+            if (targetBounds) {
+                if (mode === 'before_item') {
+                    top = Math.round(targetBounds.top - 16 + offset);
+                } else if (mode === 'between_rows') {
+                    top = Math.round(targetBounds.top + targetBounds.height + 16 + offset);
+                } else {
+                    top = Math.round(targetBounds.top + targetBounds.height + 16 + offset);
+                }
+            }
+        } else if (mode === 'between_rows') {
+            const rowObjects = getBoardTextObjects().filter((object) => {
+                const target = String(object?.aiTarget || object?.target || object?.name || '').toLowerCase();
+                return !/title|subtitle|organization|footer/.test(target);
+            });
+            if (rowObjects.length >= 2) {
+                const ordered = rowObjects
+                    .map((object) => ({
+                        object,
+                        bounds: getObjectBounds(object, true),
+                    }))
+                    .filter((entry) => entry.bounds)
+                    .sort((a, b) => Number(a.bounds.top || 0) - Number(b.bounds.top || 0));
+                if (ordered.length >= 2) {
+                    const lowerGap = Number(ordered[0].bounds.top || 0) + Number(ordered[0].bounds.height || 0);
+                    const upperGap = Number(ordered[1].bounds.top || 0);
+                    top = Math.round(((lowerGap + upperGap) / 2) + offset);
+                }
+            }
+        }
+
+        return { left, top, length: dividerLength };
+    }
+
     async function applyAiDividerAction(action) {
         if (!canvas || !window.fabric) return false;
 
-        const bounds = getAiZoneBounds(action.target || 'content');
-        const isHorizontal = action.orientation === 'horizontal';
-        const divider = new window.fabric.Line(
-            isHorizontal
-                ? [
-                    bounds.left,
-                    bounds.top + bounds.height / 2,
-                    bounds.left + bounds.width,
-                    bounds.top + bounds.height / 2,
-                ]
-                : [
-                    bounds.left + bounds.width / 2,
-                    bounds.top,
-                    bounds.left + bounds.width / 2,
-                    bounds.top + bounds.height,
-                ],
-            {
+        const count = resolveDividerActionCount(action);
+        const safeOrientation = action.orientation === 'horizontal' ? 'horizontal' : 'vertical';
+
+        for (let index = 0; index < count; index += 1) {
+            const placement = resolveDividerLinePlacement(action, safeOrientation, index, count);
+            const divider = createDividerLineObject({
+                orientation: safeOrientation,
+                length: placement.length,
                 stroke: '#D4B26A',
                 strokeWidth: 2,
-                selectable: true,
-                evented: true,
-                editorRole: 'user-line',
+                name: `ai-divider-${safeOrientation}-${index + 1}`,
                 aiTarget: normalizeAiTarget(
-                    `divider-${action.target || action.orientation}`,
+                    `divider-${action.target || safeOrientation}-${index + 1}`,
                     'divider',
                 ),
-                name: `ai-divider-${action.orientation || 'vertical'}`,
                 userCreated: true,
-                extraKey: 'dividingLine',
-                extraType: 'quantity',
-                chargeableExtraKey: 'dividingLine',
-                isDividingLine: true,
-                semanticType: 'board-divider',
-                aiRole: 'board-divider',
-            },
-        );
+            });
 
-        applySelectionControlThemeToObject(divider);
-        canvas.add(divider);
-        canvas.setActiveObject(divider);
-        updateObjectCoords(divider);
+            if (!divider) {
+                continue;
+            }
+
+            divider.set({
+                left: placement.left,
+                top: placement.top,
+                originX: 'left',
+                originY: 'top',
+            });
+
+            applySelectionControlThemeToObject(divider);
+            canvas.add(divider);
+            updateObjectCoords(divider);
+            canvas.setActiveObject(divider);
+        }
+
+        if (count > 0) {
+            saveState();
+            updateSelectionUI();
+        }
 
         return true;
     }
@@ -4809,6 +5717,89 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             );
             return false;
         }
+
+        return true;
+    }
+
+    async function applyAiBoardBackgroundFillAction(action, warnings) {
+        if (!canvas) return false;
+
+        replaceBoardBackgroundImagesWithEditableObjects();
+
+        const target =
+            getCurrentBoardFinishTarget() ||
+            getBoardBackgroundObjects().find((object) => isFillableObject(object)) ||
+            null;
+
+        if (!target || !isFillableObject(target)) {
+            warnings.push('Select or add a board shape before changing the background fill.');
+            return false;
+        }
+
+        currentBoardFinishTargetId = ensureBoardFinishTargetId(target);
+        target.boardFinishTarget = true;
+        target.boardFinishRegisteredAt = target.boardFinishRegisteredAt || Date.now();
+        target.editorFollowFinishAppearance = true;
+        target.aiTarget = target.aiTarget || 'board-background';
+        target.semanticType = target.semanticType || 'board-background';
+
+        const promptText = String(
+            action.prompt_text ||
+            window.__creativeHonourEditorAiContext?.prompt ||
+            '',
+        ).toLowerCase();
+        const inferredFillMode =
+            action.fill_mode ||
+            action.mode ||
+            (/\bgradient\b/.test(promptText)
+                ? 'gradient'
+                : /\b(pattern|wood|oak|grain|stain|finish)\b/.test(promptText)
+                    ? 'pattern'
+                    : /\b(solid|plain|flat)\b/.test(promptText)
+                        ? 'solid'
+                        : null);
+        const theme = resolveAiBoardThemePalette({
+            ...action,
+            fill_mode: inferredFillMode || action.fill_mode || action.mode || 'solid',
+        });
+        const fillMode = String(theme.fillMode || inferredFillMode || action.fill_mode || 'solid').trim() || 'solid';
+        const fillConfig = {
+            mode: fillMode,
+            patternPreset: theme.patternPreset,
+            patternScale: Number(action.pattern_scale || 1),
+            solidColor: theme.solidColor,
+            solidOpacity: Number(action.solid_opacity || 100),
+            gradientType: theme.gradientType || action.gradient_type || 'linear',
+            gradientAngle: Number(action.gradient_angle || theme.gradientAngle || 90) || 90,
+            gradientStops: Array.isArray(theme.gradientStops) ? theme.gradientStops : [],
+            followFinishAppearance: true,
+        };
+
+        applyObjectFillConfig(target, fillConfig, {
+            silent: true,
+            followFinishAppearance: fillMode === 'pattern',
+            markUserCustomized: fillMode !== 'pattern',
+        });
+
+        if (fillMode === 'pattern') {
+            setBoardFinish(fillConfig.patternPreset, 'ai-fill', {
+                target,
+                save: false,
+                render: true,
+            });
+        } else {
+            syncBoardFinishControls();
+            renderIncludedList();
+            renderExtrasList();
+            syncPricingSummaryUI();
+            syncDeliveryAddressUI();
+            syncEditorWatermarkOverlay();
+        }
+
+        syncAdvancedFillPanel(target);
+        canvas.requestRenderAll();
+        updateSelectionUI();
+        saveState();
 
         return true;
     }
@@ -5659,61 +6650,28 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     return false;
                 }
 
-                const isBoardBackgroundTarget =
-                    canonicalTarget === 'board-background' ||
-                    String(object?.editorRole || '') === 'board-background' ||
-                    String(object?.aiTarget || '') === 'board-background';
+                if (
+                    isEditableBoardBackgroundObject(object) ||
+                    String(canonicalTarget || '').trim() === 'board-background'
+                ) {
+                    const applied = await applyAiBoardBackgroundFillAction({
+                        ...action,
+                        target: 'board-background',
+                        prompt_text: promptText,
+                        value: nextFill,
+                        fill_mode: action.fill_mode || action.mode || null,
+                        pattern_preset: action.pattern_preset || null,
+                        solid_color: action.solid_color || nextFill,
+                        gradient_type: action.gradient_type || null,
+                        gradient_angle: action.gradient_angle || null,
+                        gradient_stops: action.gradient_stops || null,
+                        background_base_color: action.background_base_color || nextFill,
+                    }, warnings);
 
-                if (isBoardBackgroundTarget && isFillableObject(object)) {
-                    const promptText = String(
-                        window.__creativeHonourEditorAiContext?.prompt || '',
-                    ).toLowerCase();
-                    const inferredFillMode = String(
-                        action.fill_mode ||
-                        action.mode ||
-                        (action.gradient_type || (Array.isArray(action.gradient_stops) && action.gradient_stops.length > 0) || /\bgradient\b/.test(promptText)
-                            ? 'gradient'
-                            : action.pattern_preset || /\b(pattern|wood|oak|grain|stain|finish)\b/.test(promptText)
-                                ? 'pattern'
-                                : /\b(solid|plain|flat)\b/.test(promptText)
-                                    ? 'solid'
-                                    : 'solid'),
-                    ).trim() || 'solid';
-                    const fillConfig = {
-                        mode: inferredFillMode,
-                        patternPreset: action.pattern_preset || getObjectFillConfig(object).patternPreset || 'light-oak',
-                        patternScale: Number(action.pattern_scale || 1),
-                        solidColor: action.solid_color || nextFill,
-                        solidOpacity: Number(action.solid_opacity || 100),
-                        gradientType: action.gradient_type || 'linear',
-                        gradientAngle: Number(action.gradient_angle || 90) || 90,
-                        gradientStops: Array.isArray(action.gradient_stops) ? action.gradient_stops : [],
-                        followFinishAppearance: true,
-                    };
-
-                    applyObjectFillConfig(object, fillConfig, {
-                        silent: true,
-                        followFinishAppearance: inferredFillMode === 'pattern',
-                        markUserCustomized: inferredFillMode !== 'pattern',
-                    });
-
-                    if (inferredFillMode === 'pattern') {
-                        setBoardFinish(fillConfig.patternPreset, 'ai-fill', {
-                            target: object,
-                            save: false,
-                            render: true,
-                        });
-                    } else {
-                        syncBoardFinishControls();
-                        renderIncludedList();
-                        renderExtrasList();
-                        syncPricingSummaryUI();
-                        syncDeliveryAddressUI();
-                        syncEditorWatermarkOverlay();
+                    if (applied) {
+                        changed = true;
+                        continue;
                     }
-
-                    changed = true;
-                    continue;
                 }
 
                 if (isEditableTextObject(object)) {
@@ -5753,14 +6711,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
 
             if (effectiveType === 'set_stroke') {
-                const strokeValue = String(action.value || '').trim().toLowerCase();
-                if (strokeValue === 'transparent' || strokeValue === 'rgba(0,0,0,0)' || strokeValue === 'rgba(0, 0, 0, 0)') {
-                    object.set('stroke', 'rgba(0, 0, 0, 0)');
-                } else if (strokeValue.startsWith('rgba(')) {
-                    object.set('stroke', String(action.value));
-                } else {
-                    object.set('stroke', rgbaFromHex(action.value, alphaFromColor(object.stroke || 'rgba(0,0,0,1)')));
-                }
+                object.set('stroke', rgbaFromHex(action.value, alphaFromColor(object.stroke || 'rgba(0,0,0,1)')));
                 changed = true;
                 continue;
             }
@@ -6164,6 +7115,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             'add_text',
             'change_layout_columns',
             'add_dividing_line',
+            'arrange_logo',
         ]);
         const shapeActions = new Set([
             'add_shape',
@@ -6292,6 +7244,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     applied = await applyAiRemoveAction(action, warnings);
                 } else if (action.type === 'move_object') {
                     applied = await applyAiMoveAction(action, warnings);
+                } else if (action.type === 'arrange_logo') {
+                    applied = await applyAiArrangeLogoAction(action, warnings);
                 } else if (action.type === 'set_board_type') {
                     applied = await applyAiBoardTypeAction(action, warnings);
                 } else if (action.type === 'set_style') {
@@ -6347,6 +7301,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                             target: action.target || 'printed-logo',
                         }, warnings);
                     }
+                } else if (action.type === 'arrange_logo') {
+                    applied = await applyAiArrangeLogoAction(action, warnings);
                 } else if (['set_fill', 'set_stroke', 'set_stroke_width', 'set_opacity', 'set_radius'].includes(action.type)) {
                     applied = await applyAiVisualStyleAction(action, warnings);
                 } else if (action.type === 'set_layer_order') {
@@ -6364,6 +7320,34 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     if (action.finish_key) {
                         const finishApplied = await applyAiFinishAction({ type: 'set_finish', value: action.finish_key }, warnings);
                         applied = finishApplied || applied;
+                    }
+                    if (
+                        action.fill_mode ||
+                        action.pattern_preset ||
+                        action.solid_color ||
+                        action.gradient_type ||
+                        action.gradient_stops ||
+                        action.gradient_angle ||
+                        action.background_base_color
+                    ) {
+                        const fillApplied = await applyAiBoardBackgroundFillAction({
+                            type: 'set_fill',
+                            target: 'board-background',
+                            prompt_text: promptText,
+                            value:
+                                action.solid_color ||
+                                action.background_base_color ||
+                                action.value ||
+                                getDefaultEditableBoardBackgroundFill(),
+                            fill_mode: action.fill_mode || action.mode || null,
+                            pattern_preset: action.pattern_preset,
+                            solid_color: action.solid_color,
+                            gradient_type: action.gradient_type,
+                            gradient_angle: action.gradient_angle,
+                            gradient_stops: action.gradient_stops,
+                            background_base_color: action.background_base_color,
+                        }, warnings);
+                        applied = fillApplied || applied;
                     }
                 } else {
                     warnings.push(`Unsupported action type "${action.type}".`);
@@ -6413,8 +7397,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         updateSelectionUI();
         saveState();
         persistAiPricingSnapshot();
-        persistAiActionLog(actions, aiContext);
         persistAiSessionSnapshot(getAiSessionSnapshot());
+        persistAiActionLog(actions, aiContext);
 
         if (appliedCount > 0) {
             showStatus(
@@ -6464,14 +7448,77 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function buildAiSnapshot() {
         const index = buildAiObjectIndex();
         const availableFinishes = collectAiAvailableFinishKeys();
+        const currentTemplateCategory = currentPublishedTemplate?.category || currentPublishedTemplate?.category_slug || '';
+        const aiTemplateCategorySlug = String(
+            currentPublishedTemplate?.category_slug ||
+                currentTemplateCategory ||
+                currentTemplateCategorySlug ||
+                editorConfig.draftTemplate?.category_slug ||
+                '',
+        ).trim();
+        const isHonourBoardsTemplate = aiTemplateCategorySlug === 'honour-boards';
+        const currentCategoryIdentity = resolveTemplateCategoryIdentity(
+            currentPublishedTemplate?.category_slug ||
+                currentTemplateCategorySlug ||
+                editorConfig.draftTemplate?.category_slug,
+            currentPublishedTemplate?.category_name ||
+                editorConfig.draftTemplate?.category_name ||
+                '',
+        );
+        const selectedTemplate = currentPublishedTemplate
+            ? {
+                id: currentPublishedTemplate.id || null,
+                name: currentPublishedTemplate.name || '',
+                description: currentPublishedTemplate.description || '',
+                category_id:
+                    currentPublishedTemplate.category_id ||
+                    currentCategoryIdentity.id ||
+                    null,
+                category_slug: String(currentPublishedTemplate.category_slug || currentTemplateCategory || '').trim() || '',
+                category_name:
+                    String(
+                        currentPublishedTemplate.category_name ||
+                            currentCategoryIdentity.name ||
+                            '',
+                    ).trim() || '',
+                category_data: cloneAiSessionData(currentPublishedTemplate.category_data || editorConfig.initialTemplate?.category_data || editorConfig.draftTemplate?.category_data || {}),
+                board_type_key: isHonourBoardsTemplate ? honourBoardPricingState.boardTypeKey || '' : null,
+                board_style_key: isHonourBoardsTemplate ? honourBoardPricingState.boardStyleKey || '' : null,
+                board_size_key: isHonourBoardsTemplate ? honourBoardPricingState.sizeKey || '' : null,
+                default_finish_key: isHonourBoardsTemplate ? honourBoardPricingState.finishKey || '' : null,
+                variant_size_key: currentPublishedTemplate.variant_size_key || null,
+                variant_size_label: currentPublishedTemplate.variant_size_label || null,
+                price: typeof currentPublishedTemplate.price === 'number'
+                    ? currentPublishedTemplate.price
+                    : Number.isFinite(Number(currentPublishedTemplate.price))
+                        ? Number(currentPublishedTemplate.price)
+                        : null,
+                price_on_application: Boolean(currentPublishedTemplate.price_on_application),
+            }
+            : null;
 
         return {
             mode: editorConfig.mode || 'slide',
             template_id: resolveActivePersistedTemplateId(),
-            board_type_key: honourBoardPricingState.boardTypeKey || '',
-            board_style_key: honourBoardPricingState.boardStyleKey || '',
-            finish_key: honourBoardPricingState.finishKey || '',
-            size_key: honourBoardPricingState.sizeKey || '',
+            selected_template_id: resolveActivePersistedTemplateId(),
+            category_id:
+                currentPublishedTemplate?.category_id ||
+                currentCategoryIdentity.id ||
+                editorConfig.draftTemplate?.category_id ||
+                null,
+            category_slug: aiTemplateCategorySlug,
+            category_name:
+                String(
+                    currentPublishedTemplate?.category_name ||
+                        currentCategoryIdentity.name ||
+                        editorConfig.draftTemplate?.category_name ||
+                        '',
+                ).trim() || '',
+            category_data: cloneAiSessionData(currentPublishedTemplate?.category_data || editorConfig.initialTemplate?.category_data || editorConfig.draftTemplate?.category_data || {}),
+            board_type_key: isHonourBoardsTemplate ? honourBoardPricingState.boardTypeKey || '' : null,
+            board_style_key: isHonourBoardsTemplate ? honourBoardPricingState.boardStyleKey || '' : null,
+            finish_key: isHonourBoardsTemplate ? honourBoardPricingState.finishKey || '' : null,
+            size_key: isHonourBoardsTemplate ? honourBoardPricingState.sizeKey || '' : null,
             available_finishes: availableFinishes,
             delivery_option_id: honourBoardPricingState.deliveryOptionId
                 ? Number(honourBoardPricingState.deliveryOptionId)
@@ -6483,6 +7530,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             object_index_summary: getAiObjectIndexSummary(index),
             text_objects: getAiTextObjectsSummary(),
             shape_objects: getAiShapeObjectsSummary(),
+            selected_template: selectedTemplate,
         };
     }
 
@@ -6498,106 +7546,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         return JSON.parse(JSON.stringify(value));
-    }
-
-    function normalizeRoutePathname(pathname) {
-        const value = String(pathname || '').trim();
-        if (!value) return '';
-
-        const normalized = value.replace(/\/+$/, '');
-        return normalized === '' ? '/' : normalized;
-    }
-
-    function isFreshTemplateCreateRoute() {
-        return normalizeRoutePathname(window.location.pathname) === '/editor/templates/create';
-    }
-
-    function getCurrentTemplateContext() {
-        const template = isTemplateMode
-            ? currentPublishedTemplate || editorConfig.initialTemplate || null
-            : currentPublishedSlide?.quote_payload
-                ? {
-                    id: currentPublishedSlide.template_id || null,
-                    updated_at: null,
-                    board_type_key: currentPublishedSlide.quote_payload.board_type_key || null,
-                    board_style_key: currentPublishedSlide.quote_payload.board_style_key || null,
-                    board_size_key: currentPublishedSlide.quote_payload.size_key || null,
-                }
-                : null;
-
-        if (!template) {
-            return {
-                templateId: null,
-                templateRevision: null,
-                boardTypeKey: null,
-                boardStyleKey: null,
-                boardSizeKey: null,
-            };
-        }
-
-        return {
-            templateId: String(template.id || '').trim() || null,
-            templateRevision: String(template.updated_at || '').trim() || null,
-            boardTypeKey: String(template.board_type_key || '').trim() || null,
-            boardStyleKey: String(template.board_style_key || '').trim() || null,
-            boardSizeKey: String(template.board_size_key || '').trim() || null,
-        };
-    }
-
-    function getEditorRouteContext() {
-        const pathname = normalizeRoutePathname(window.location.pathname);
-        const slideId = new URLSearchParams(window.location.search).get('slide');
-        const templateMatch = pathname.match(/^\/editor\/templates\/(\d+)\/edit$/);
-        const templateContext = getCurrentTemplateContext();
-
-        return {
-            pathname,
-            templateId: templateMatch?.[1] || null,
-            templateRevision: templateMatch ? templateContext.templateRevision : null,
-            boardTypeKey: templateMatch ? templateContext.boardTypeKey : null,
-            boardStyleKey: templateMatch ? templateContext.boardStyleKey : null,
-            boardSizeKey: templateMatch ? templateContext.boardSizeKey : null,
-            slideId: slideId && /^\d+$/.test(slideId) ? slideId : null,
-        };
-    }
-
-    function getPersistedEditorContext() {
-        const routeContext = getEditorRouteContext();
-
-        return {
-            ...routeContext,
-            templateRevision:
-                String(currentPublishedTemplate?.updated_at || routeContext.templateRevision || '').trim() ||
-                null,
-            boardTypeKey:
-                String(honourBoardPricingState.boardTypeKey || routeContext.boardTypeKey || '').trim() ||
-                null,
-            boardStyleKey:
-                String(honourBoardPricingState.boardStyleKey || routeContext.boardStyleKey || '').trim() ||
-                null,
-            boardSizeKey:
-                String(honourBoardPricingState.sizeKey || routeContext.boardSizeKey || '').trim() ||
-                null,
-        };
-    }
-
-    function routeContextKey(context) {
-        const pathname = normalizeRoutePathname(context?.pathname || '');
-        const isQuoteEditorRoute = pathname === '/quote-editor';
-
-        return JSON.stringify({
-            pathname,
-            templateId: String(context?.templateId || '').trim() || null,
-            templateRevision: String(context?.templateRevision || '').trim() || null,
-            boardTypeKey: isQuoteEditorRoute ? null : String(context?.boardTypeKey || '').trim() || null,
-            boardStyleKey: isQuoteEditorRoute ? null : String(context?.boardStyleKey || '').trim() || null,
-            boardSizeKey: isQuoteEditorRoute ? null : String(context?.boardSizeKey || '').trim() || null,
-            slideId: String(context?.slideId || '').trim() || null,
-        });
-    }
-
-    function routeContextsMatch(expected, received) {
-        return routeContextKey(expected) === routeContextKey(received);
     }
 
     function getAiSessionSnapshot() {
@@ -6616,7 +7564,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             pricingState,
             currentPublishedSlide: cloneAiSessionData(currentPublishedSlide),
             currentPublishedTemplate: cloneAiSessionData(currentPublishedTemplate),
-            routeContext: getPersistedEditorContext(),
         };
     }
 
@@ -7034,6 +7981,22 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             return;
         }
 
+        if (type === 'ellipse' || type === 'circle') {
+            const rx = Math.max(0, Math.min(Number(shapePayload?.rx || width / 2), width / 2));
+            const ry = Math.max(0, Math.min(Number(shapePayload?.ry || height / 2), height / 2));
+            if (typeof context.ellipse === 'function') {
+                context.ellipse(width / 2, height / 2, rx || width / 2, ry || height / 2, 0, 0, Math.PI * 2);
+            } else {
+                context.save();
+                context.translate(width / 2, height / 2);
+                context.scale(rx || width / 2, ry || height / 2);
+                context.arc(0, 0, 1, 0, Math.PI * 2);
+                context.restore();
+            }
+            context.closePath();
+            return;
+        }
+
         const rx = Number(shapePayload?.rx || 0);
         const ry = Number(shapePayload?.ry || rx || 0);
         const radius = Math.max(0, Math.min(rx || ry || 0, width / 2, height / 2));
@@ -7055,8 +8018,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
 
-    async function buildThreePreviewTextureDataUrl(boardObject, captureBounds, shapePayload) {
+    async function buildThreePreviewTextureDataUrl(boardObject, captureBounds, shapePayload, options = {}) {
         if (!canvas || !captureBounds) return null;
+        const shouldApplyWatermark = options.applyWatermark !== false;
 
         const previousActiveObject =
             typeof canvas.getActiveObject === 'function'
@@ -7113,21 +8077,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const sourceContext = source.getContext('2d');
             if (!sourceContext) return null;
 
-            const watermarkBounds = {
-                left: 0,
-                top: 0,
-                width: source.width,
-                height: source.height,
-            };
+            if (shouldApplyWatermark) {
+                const watermarkBounds = {
+                    left: 0,
+                    top: 0,
+                    width: source.width,
+                    height: source.height,
+                };
 
-            await drawWatermarkGrid(
-                sourceContext,
-                source.width,
-                source.height,
-                watermarkBounds,
-                null,
-                'editor',
-            );
+                await drawWatermarkGrid(
+                    sourceContext,
+                    source.width,
+                    source.height,
+                    watermarkBounds,
+                    null,
+                    'editor',
+                );
+            }
 
             if (!shapePayload) {
                 return source.toDataURL('image/png');
@@ -7181,7 +8147,1011 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         };
     }
 
+    const OBJECT_DRIVEN_THREE_CATEGORY_SLUGS = new Set([
+        'medals',
+        'plaque',
+        'plaques',
+        'trophies',
+        'awards',
+    ]);
+    const OBJECT_DRIVEN_THREE_TEMPLATE_TYPES = new Set([
+        'medal',
+        'plaque',
+        'trophy',
+        'award',
+        'corporate_award',
+    ]);
+
+    function isObjectDrivenThreePreviewTemplate() {
+        const categorySlug = String(
+            currentTemplateCategorySlug ||
+                currentPublishedTemplate?.category_slug ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+        const templateType = String(
+            currentPublishedTemplate?.template_type ||
+                currentPublishedTemplate?.templateType ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+
+        return (
+            OBJECT_DRIVEN_THREE_CATEGORY_SLUGS.has(categorySlug) ||
+            OBJECT_DRIVEN_THREE_TEMPLATE_TYPES.has(templateType)
+        );
+    }
+
+    function getNonHonour3DTemplateKind() {
+        const templateType = String(
+            currentPublishedTemplate?.template_type ||
+                currentPublishedTemplate?.templateType ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+        const categorySlug = String(
+            currentTemplateCategorySlug ||
+                currentPublishedTemplate?.category_slug ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+
+        if (OBJECT_DRIVEN_THREE_TEMPLATE_TYPES.has(templateType)) {
+            return templateType;
+        }
+
+        return categorySlug;
+    }
+
+    function getNonHonour3DSurfaceTarget(object, role) {
+        if (!['text', 'logo', 'image'].includes(String(role || '').toLowerCase())) {
+            return null;
+        }
+
+        const name = String(object?.name || '').toLowerCase();
+        const kind = getNonHonour3DTemplateKind();
+
+        if (kind === 'medal' || kind === 'medals' || name.includes('medal')) {
+            return 'medal_center_badge';
+        }
+
+        if (kind === 'plaque' || kind === 'plaques' || name.includes('plaque')) {
+            return 'plaque_plate';
+        }
+
+        if (kind === 'trophy' || kind === 'trophies' || name.includes('trophy')) {
+            return 'trophy_plate';
+        }
+
+        if (
+            kind === 'award' ||
+            kind === 'corporate_award' ||
+            kind === 'awards' ||
+            name.includes('award')
+        ) {
+            return 'award_panel';
+        }
+
+        return null;
+    }
+
+    function getPreview3DMetadata(object, index = 0) {
+        const preview3d =
+            object && typeof object.preview3d === 'object' && object.preview3d
+                ? object.preview3d
+                : {};
+        const type = String(object?.type || '').toLowerCase();
+        const name = String(object?.name || '').toLowerCase();
+        const inferredRole = (() => {
+            if (
+                name.includes('helper') ||
+                name.includes('label') ||
+                name.includes('guide') ||
+                name.includes('ruler') ||
+                name.includes('workspace') ||
+                name.includes('background')
+            ) {
+                return 'helper';
+            }
+            if (type === 'textbox' || type === 'text' || type === 'i-text') {
+                return 'text';
+            }
+            if (type === 'image') {
+                return 'image';
+            }
+            if (name.includes('logo')) {
+                return 'logo';
+            }
+            if (name.includes('ribbon')) {
+                return 'ribbon';
+            }
+            if (name.includes('inner_ring') || name.includes('inner-ring') || name.includes('ring')) {
+                return 'ring';
+            }
+            if (name.includes('handle')) {
+                return 'handle';
+            }
+            if (name.includes('stem')) {
+                return 'stem';
+            }
+            if (name.includes('accent') || name.includes('badge')) {
+                return 'accent';
+            }
+            if (name.includes('base')) {
+                return 'base';
+            }
+            if (name.includes('plate') || name.includes('panel')) {
+                return 'plate';
+            }
+            if (
+                name.includes('body') ||
+                name.includes('cup') ||
+                name.includes('medal') ||
+                name.includes('trophy') ||
+                name.includes('award') ||
+                name.includes('plaque')
+            ) {
+                return 'body';
+            }
+            return 'decoration';
+        })();
+        const explicitRole = String(preview3d.role || '').trim().toLowerCase();
+        const specialInferredRoles = new Set([
+            'ribbon',
+            'ring',
+            'handle',
+            'stem',
+            'base',
+            'accent',
+        ]);
+        const role =
+            explicitRole &&
+            !(explicitRole === 'decoration' && specialInferredRoles.has(inferredRole))
+                ? explicitRole
+                : inferredRole;
+        const geometryMode = String(
+            preview3d.geometryMode ||
+                (role === 'helper' || preview3d.presentation
+                    ? 'skip'
+                    : role === 'text'
+                        ? 'text-decal'
+                        : role === 'image' || role === 'logo'
+                            ? 'image-decal'
+                            : role === 'ribbon'
+                                ? 'ribbon'
+                                : role === 'ring' || role === 'accent'
+                                    ? 'disc'
+                                    : type === 'polygon'
+                                        ? 'polygon'
+                                        : type === 'path'
+                                            ? 'polygon'
+                                            : 'extrude'),
+        )
+            .trim()
+            .toLowerCase();
+        const depth = getNonHonour3DDepth(role);
+        const material = String(
+            preview3d.material ||
+                (role === 'body' || role === 'base' || role === 'stem' || role === 'handle'
+                    ? 'metal'
+                    : role === 'plate'
+                        ? 'engraving'
+                        : role === 'text' || role === 'logo' || role === 'image'
+                            ? 'decal'
+                            : role === 'ribbon'
+                                ? 'fabric'
+                                : 'decal'),
+        ).trim();
+        const layer =
+            role === 'ribbon'
+                ? 0
+                : Number.isFinite(Number(preview3d.layer))
+                    ? Number(preview3d.layer)
+                    : role === 'body' || role === 'base'
+                        ? 1
+                        : role === 'plate'
+                            ? 2
+                            : role === 'text' || role === 'logo' || role === 'image'
+                                ? 5
+                                : role === 'helper'
+                                    ? 99
+                                    : 3;
+        const render =
+            typeof preview3d.render === 'boolean'
+                ? preview3d.render
+                : role === 'helper' || geometryMode === 'skip' || preview3d.presentation === true
+                    ? false
+                    : true;
+        const surfaceTarget =
+            String(preview3d.surfaceTarget || '').trim() ||
+            getNonHonour3DSurfaceTarget(object, role);
+
+        return {
+            role,
+            geometryMode,
+            surfaceTarget,
+            depth,
+            material,
+            finish: String(preview3d.finish || material).trim(),
+            layer,
+            render,
+            presentation: Boolean(preview3d.presentation),
+            source: preview3d,
+            index,
+        };
+    }
+
+    const NON_HONOUR_3D_SCENE_HEIGHT = 10;
+    const NON_HONOUR_3D_LAYER_GAP = 0.01;
+    const NON_HONOUR_3D_PREVIEW_BACKGROUND = '#edf4f1';
+    const NON_HONOUR_3D_DEPTH_PRESETS = Object.freeze({
+        body: 0.018,
+        plate: 0.014,
+        ring: 0.010,
+        ribbon: 0.006,
+        handle: 0.010,
+        stem: 0.010,
+        base: 0.018,
+        accent: 0.010,
+        decoration: 0.010,
+        logo: 0.004,
+        image: 0.004,
+        text: 0.002,
+        helper: 0,
+    });
+
+    function getObjectDrivenSceneMetrics(productBounds, sourceCanvasWidth = 0, sourceCanvasHeight = 0) {
+        const bounds = productBounds && typeof productBounds === 'object'
+            ? productBounds
+            : {
+                left: 0,
+                top: 0,
+                width: Number(productBounds || 0),
+                height: Number(sourceCanvasHeight || 0),
+            };
+        const productWidth = Math.max(1, Number(bounds.width || 0));
+        const productHeight = Math.max(1, Number(bounds.height || 0));
+        const sourceWidth = Math.max(1, Number(sourceCanvasWidth || productWidth));
+        const sourceHeight = Math.max(1, Number(sourceCanvasHeight || productHeight));
+        const aspect = productWidth / productHeight;
+        const sceneHeight = NON_HONOUR_3D_SCENE_HEIGHT;
+        const sceneWidth = sceneHeight * aspect;
+        const sceneScale = sceneHeight / productHeight;
+
+        return {
+            sourceWidth,
+            sourceHeight,
+            productBounds: {
+                left: Number(bounds.left || 0),
+                top: Number(bounds.top || 0),
+                width: productWidth,
+                height: productHeight,
+            },
+            productWidth,
+            productHeight,
+            aspect,
+            sceneWidth,
+            sceneHeight,
+            sceneScale,
+            sceneScaleX: sceneWidth / productWidth,
+            sceneScaleY: sceneHeight / productHeight,
+            layerGap: NON_HONOUR_3D_LAYER_GAP,
+        };
+    }
+
+    function getNonHonour3DLocalSize(object, bounds) {
+        const scaleX = Math.abs(Number(object?.scaleX || 1));
+        const scaleY = Math.abs(Number(object?.scaleY || 1));
+
+        return {
+            width: Math.max(1, Number(object?.width || bounds?.width || 0) * scaleX),
+            height: Math.max(1, Number(object?.height || bounds?.height || 0) * scaleY),
+        };
+    }
+
+    function serializeNonHonour3DShape(object, localSize, geometryMode = '') {
+        const type = String(object?.type || '').toLowerCase();
+        const width = Math.max(1, Number(localSize?.width || 1));
+        const height = Math.max(1, Number(localSize?.height || 1));
+        const scaleX = Math.abs(Number(object?.scaleX || 1));
+        const scaleY = Math.abs(Number(object?.scaleY || 1));
+
+        if (type === 'ellipse' || type === 'circle') {
+            return {
+                type: 'ellipse',
+                width,
+                height,
+                rx: Math.max(1, Number(object?.rx || width / (2 * scaleX)) * scaleX),
+                ry: Math.max(1, Number(object?.ry || height / (2 * scaleY)) * scaleY),
+                fallbackUsed: false,
+            };
+        }
+
+        if (type === 'polygon' && Array.isArray(object?.points) && object.points.length >= 3) {
+            const points = object.points.map((point) => ({
+                x: Number(point?.x || 0) * scaleX,
+                y: Number(point?.y || 0) * scaleY,
+            }));
+            const minX = Math.min(...points.map((point) => point.x));
+            const minY = Math.min(...points.map((point) => point.y));
+
+            return {
+                type: 'polygon',
+                width,
+                height,
+                points: points.map((point) => ({
+                    x: point.x - minX,
+                    y: point.y - minY,
+                })),
+                fallbackUsed: false,
+            };
+        }
+
+        if (type === 'rect' || type === 'rectangle' || type === 'textbox' || type === 'i-text' || type === 'text' || type === 'image') {
+            return {
+                type: 'rect',
+                width,
+                height,
+                rx: Math.max(0, Number(object?.rx || object?.radius || 0) * scaleX),
+                ry: Math.max(0, Number(object?.ry || object?.radius || 0) * scaleY),
+                fallbackUsed: false,
+            };
+        }
+
+        // A path without a stable Fabric point list is still constrained to its
+        // object-local bounds. It must never become a full-canvas texture/mesh.
+        return {
+            type: geometryMode === 'polygon' ? 'polygon' : 'rect',
+            width,
+            height,
+            rx: 0,
+            ry: 0,
+            points: geometryMode === 'polygon'
+                ? [
+                    { x: 0, y: 0 },
+                    { x: width, y: 0 },
+                    { x: width, y: height },
+                    { x: 0, y: height },
+                ]
+                : undefined,
+            fallbackUsed: false,
+        };
+    }
+
+    function getNonHonour3DDepth(role) {
+        return Number(
+            NON_HONOUR_3D_DEPTH_PRESETS[String(role || '').toLowerCase()] ||
+                NON_HONOUR_3D_DEPTH_PRESETS.decoration,
+        );
+    }
+
+    function getNonHonour3DObjectTransform(object, index, metrics, preview3d, boundsOverride = null) {
+        const bounds = boundsOverride || getObjectBounds(object, true) || {
+            left: Number(object?.left || 0),
+            top: Number(object?.top || 0),
+            width: Number(object?.width || 0) * Math.abs(Number(object?.scaleX || 1)),
+            height: Number(object?.height || 0) * Math.abs(Number(object?.scaleY || 1)),
+        };
+        const transformedLeft = Number(bounds.left || 0);
+        const transformedTop = Number(bounds.top || 0);
+        const transformedWidth = Math.max(1, Number(bounds.width || 1));
+        const transformedHeight = Math.max(1, Number(bounds.height || 1));
+        const transformedCenterX = transformedLeft + transformedWidth / 2;
+        const transformedCenterY = transformedTop + transformedHeight / 2;
+        const localSize = getNonHonour3DLocalSize(object, bounds);
+        const productBounds = metrics.productBounds;
+        const normalizedX =
+            (transformedCenterX - productBounds.left) / productBounds.width;
+        const normalizedY =
+            (transformedCenterY - productBounds.top) / productBounds.height;
+        const normalizedWidth = transformedWidth / productBounds.width;
+        const normalizedHeight = transformedHeight / productBounds.height;
+        const productNormalizedLeft =
+            (transformedLeft - productBounds.left) / productBounds.width;
+        const productNormalizedTop =
+            (transformedTop - productBounds.top) / productBounds.height;
+        const layer = Number.isFinite(Number(preview3d?.layer))
+            ? Number(preview3d.layer)
+            : 0;
+        const sceneX = (normalizedX - 0.5) * metrics.sceneWidth;
+        const sceneY = (0.5 - normalizedY) * metrics.sceneHeight;
+        const sceneWidth = normalizedWidth * metrics.sceneWidth;
+        const sceneHeight = normalizedHeight * metrics.sceneHeight;
+
+        return {
+            name: String(object?.name || object?.id || `object-${index + 1}`),
+            type: String(object?.type || 'rect'),
+            fabricIndex: index,
+            fabricLeft: Number(object?.left || 0),
+            fabricTop: Number(object?.top || 0),
+            fabricWidth: Number(object?.width || 0),
+            fabricHeight: Number(object?.height || 0),
+            scaleX: Number(object?.scaleX || 1),
+            scaleY: Number(object?.scaleY || 1),
+            angle: Number(object?.angle || 0),
+            originX: String(object?.originX || 'left'),
+            originY: String(object?.originY || 'top'),
+            transformedLeft,
+            transformedTop,
+            transformedWidth,
+            transformedHeight,
+            transformedCenterX,
+            transformedCenterY,
+            normalizedX,
+            normalizedY,
+            normalizedWidth,
+            normalizedHeight,
+            productNormalizedLeft,
+            productNormalizedTop,
+            productNormalizedBounds: {
+                left: productNormalizedLeft,
+                top: productNormalizedTop,
+                width: normalizedWidth,
+                height: normalizedHeight,
+            },
+            localWidth: localSize.width,
+            localHeight: localSize.height,
+            sceneX,
+            sceneY,
+            sceneZ: layer * metrics.layerGap,
+            sceneWidth,
+            sceneHeight,
+            sceneBounds: {
+                left: sceneX - sceneWidth / 2,
+                top: sceneY - sceneHeight / 2,
+                width: sceneWidth,
+                height: sceneHeight,
+            },
+            localSceneWidth: (localSize.width / metrics.productWidth) * metrics.sceneWidth,
+            localSceneHeight: (localSize.height / metrics.productHeight) * metrics.sceneHeight,
+            depth: Number(preview3d?.depth || getNonHonour3DDepth(preview3d?.role)),
+            layer,
+            role: String(preview3d?.role || 'decoration'),
+            geometryMode: String(preview3d?.geometryMode || 'extrude'),
+            surfaceTarget: preview3d?.surfaceTarget || null,
+            finish: String(preview3d?.finish || preview3d?.material || 'decal'),
+            material: String(preview3d?.material || 'decal'),
+            left: transformedLeft,
+            top: transformedTop,
+            width: transformedWidth,
+            height: transformedHeight,
+            fill: String(object?.fill || ''),
+            stroke: String(object?.stroke || ''),
+            strokeWidth: Number(object?.strokeWidth || 0),
+            opacity: Number.isFinite(Number(object?.opacity)) ? Number(object.opacity) : 1,
+            rx: Number(object?.rx || object?.radius || 0),
+            ry: Number(object?.ry || object?.radius || 0),
+            preview3d: cloneSerializableValue(preview3d?.source || {}),
+        };
+    }
+
+    async function buildNonHonour3DObjectTextureDataUrl(object) {
+        if (!object || typeof object.toCanvasElement !== 'function') {
+            return { dataUrl: null, width: 0, height: 0 };
+        }
+
+        try {
+            const isolatedCanvas = object.toCanvasElement({
+                multiplier: 3,
+                withoutTransform: false,
+                withoutShadow: false,
+                enableRetinaScaling: true,
+            });
+
+            if (!isolatedCanvas?.width || !isolatedCanvas?.height) {
+                return { dataUrl: null, width: 0, height: 0 };
+            }
+
+            return {
+                dataUrl: isolatedCanvas.toDataURL('image/png'),
+                width: Number(isolatedCanvas.width || 0),
+                height: Number(isolatedCanvas.height || 0),
+            };
+        } catch (error) {
+            console.warn('Unable to isolate non-Honour 3D texture:', error);
+            return { dataUrl: null, width: 0, height: 0 };
+        }
+    }
+
+    function isNonHonour3DPlaceholder(object, preview3d) {
+        const name = String(object?.name || '').toLowerCase();
+        const type = String(object?.type || '').toLowerCase();
+
+        return (
+            (preview3d?.role === 'logo' || preview3d?.role === 'image') &&
+            type !== 'image' &&
+            (name.includes('placeholder') || name.includes('logo_placeholder'))
+        );
+    }
+
+    function getNonHonour3DObjectBounds(object) {
+        const bounds = getObjectBounds(object, true) || {
+            left: Number(object?.left || 0),
+            top: Number(object?.top || 0),
+            width: Number(object?.width || 0) * Math.abs(Number(object?.scaleX || 1)),
+            height: Number(object?.height || 0) * Math.abs(Number(object?.scaleY || 1)),
+        };
+
+        return {
+            left: Number(bounds.left || 0),
+            top: Number(bounds.top || 0),
+            width: Math.max(0, Number(bounds.width || 0)),
+            height: Math.max(0, Number(bounds.height || 0)),
+        };
+    }
+
+    function getNonHonour3DBaseSkippedReason(record) {
+        const { object, preview3d } = record;
+
+        if (object?.visible === false) return 'invisible';
+        if (object?.excludeFromExport === true) return 'exclude-from-export';
+        if (object?.group) return 'nested-group-child';
+        if (!preview3d.render) return 'render-false';
+        if (preview3d.role === 'helper') return 'helper';
+        if (preview3d.geometryMode === 'skip') return 'geometry-skip';
+        if (preview3d.presentation) return 'presentation';
+        if (isNonHonour3DPlaceholder(object, preview3d)) return 'logo-placeholder';
+        if (record.bounds.width <= 0 || record.bounds.height <= 0) return 'zero-bounds';
+
+        return null;
+    }
+
+    function isNonHonour3DDecalRecord(record) {
+        return ['text-decal', 'image-decal'].includes(record.preview3d.geometryMode) ||
+            ['text', 'logo', 'image'].includes(record.preview3d.role);
+    }
+
+    function isNonHonour3DPhysicalRecord(record) {
+        return !isNonHonour3DDecalRecord(record) &&
+            !getNonHonour3DBaseSkippedReason(record) &&
+            record.preview3d.geometryMode !== 'skip';
+    }
+
+    function unionNonHonour3DObjectBounds(records) {
+        if (!records.length) return null;
+
+        const left = Math.min(...records.map((record) => record.bounds.left));
+        const top = Math.min(...records.map((record) => record.bounds.top));
+        const right = Math.max(
+            ...records.map((record) => record.bounds.left + record.bounds.width),
+        );
+        const bottom = Math.max(
+            ...records.map((record) => record.bounds.top + record.bounds.height),
+        );
+
+        return {
+            left,
+            top,
+            width: Math.max(0, right - left),
+            height: Math.max(0, bottom - top),
+        };
+    }
+
+    function normalizeNonHonour3DTarget(value) {
+        return String(value || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '');
+    }
+
+    function findNonHonour3DSurfaceTarget(records, surfaceTarget) {
+        const normalizedTarget = normalizeNonHonour3DTarget(surfaceTarget);
+        if (!normalizedTarget) return null;
+
+        const aliases = {
+            medalcenterbadge: ['medalcenterbadge', 'centerbadge', 'medalbody'],
+            plaqueplate: ['plaqueinnerplate', 'plaqueplate', 'innerplate'],
+            trophyplate: ['trophyplate'],
+            awardpanel: ['awardpanel', 'awardplate'],
+        };
+        const candidates = aliases[normalizedTarget] || [normalizedTarget];
+
+        return records.find((record) => {
+            if (!isNonHonour3DPhysicalRecord(record)) return false;
+            const normalizedName = normalizeNonHonour3DTarget(
+                record.object?.name || record.preview3d.source?.name,
+            );
+
+            return candidates.some((candidate) => normalizedName.includes(candidate));
+        }) || null;
+    }
+
+    function isNonHonour3DPointInsideBounds(x, y, bounds) {
+        const padding = Math.max(2, Math.min(bounds.width, bounds.height) * 0.02);
+
+        return (
+            x >= bounds.left - padding &&
+            x <= bounds.left + bounds.width + padding &&
+            y >= bounds.top - padding &&
+            y <= bounds.top + bounds.height + padding
+        );
+    }
+
+    function getNonHonour3DNoProductSnapshot(
+        sourceCanvasWidth,
+        sourceCanvasHeight,
+        records,
+    ) {
+        return {
+            mode: 'object-driven',
+            title: String(
+                currentPublishedTemplate?.name ||
+                    currentPublishedSlide?.name ||
+                    'Non-Honour 3D Preview',
+            ),
+            sourceCanvasWidth,
+            sourceCanvasHeight,
+            canvasAspectRatio: sourceCanvasHeight ? sourceCanvasWidth / sourceCanvasHeight : 0,
+            sceneWidth: 0,
+            sceneHeight: 0,
+            sceneScale: 0,
+            layerGap: NON_HONOUR_3D_LAYER_GAP,
+            cameraType: 'orthographic',
+            backgroundColor: NON_HONOUR_3D_PREVIEW_BACKGROUND,
+            productBounds: null,
+            physicalObjectCount: 0,
+            presentationObjectCount: records.length,
+            skippedObjectCount: records.length,
+            renderedMeshCount: 0,
+            decalCount: 0,
+            fullCanvasTextureUsed: false,
+            fullArtboardMeshUsed: false,
+            objects: [],
+            normalizedObjects: records.map((record) => ({
+                name: String(record.object?.name || record.object?.id || `object-${record.index + 1}`),
+                type: String(record.object?.type || 'rect'),
+                role: record.preview3d.role,
+                geometryMode: 'skip',
+                surfaceTarget: record.preview3d.surfaceTarget || null,
+                depth: record.preview3d.depth,
+                layer: record.preview3d.layer,
+                material: record.preview3d.material,
+                finish: record.preview3d.finish,
+                render: false,
+                skippedReason: 'no-physical-product',
+                transformedBounds: record.bounds,
+                productNormalizedBounds: null,
+                sceneBounds: null,
+                fabricIndex: record.index,
+            })),
+        };
+    }
+
+    async function buildNonHonour3DObjectSnapshot(record, metrics, placement = {}) {
+        const { object, index, preview3d } = record;
+        const transform = getNonHonour3DObjectTransform(
+            object,
+            index,
+            metrics,
+            preview3d,
+            record.bounds,
+        );
+        const shape = serializeNonHonour3DShape(
+            object,
+            {
+                width: transform.localWidth,
+                height: transform.localHeight,
+            },
+            preview3d.geometryMode,
+        );
+        const needsTexture = isNonHonour3DDecalRecord(record);
+        let texture = { dataUrl: null, width: 0, height: 0 };
+        let skippedReason = placement.skippedReason || getNonHonour3DBaseSkippedReason(record);
+        let render = !skippedReason && Boolean(preview3d.render);
+
+        if (render && needsTexture) {
+            texture = await buildNonHonour3DObjectTextureDataUrl(object);
+
+            if (!texture.dataUrl) {
+                skippedReason = 'texture-unavailable';
+                render = false;
+            }
+        }
+
+        if (render && placement.surfaceTargetTransform) {
+            transform.sceneZ =
+                Number(placement.surfaceTargetTransform.sceneZ || 0) +
+                Number(placement.surfaceTargetTransform.depth || 0) / 2 +
+                0.006;
+        }
+
+        return {
+            ...transform,
+            shape,
+            textureDataUrl: texture.dataUrl,
+            textureWidth: texture.width,
+            textureHeight: texture.height,
+            skippedReason: skippedReason || null,
+            fallbackUsed: Boolean(shape.fallbackUsed),
+            render,
+            presentation: Boolean(placement.presentation),
+        };
+    }
+
+    async function buildNonHonour3DNormalizedSnapshot() {
+        const sourceCanvasWidth = Number(
+            typeof canvas?.getWidth === 'function' ? canvas.getWidth() : canvas?.width || 0,
+        );
+        const sourceCanvasHeight = Number(
+            typeof canvas?.getHeight === 'function' ? canvas.getHeight() : canvas?.height || 0,
+        );
+        const allObjects = typeof canvas?.getObjects === 'function' ? canvas.getObjects() : [];
+        const records = allObjects.map((object, index) => {
+            const preview3d = getPreview3DMetadata(object, index);
+            const bounds = getNonHonour3DObjectBounds(object);
+
+            return {
+                object,
+                index,
+                preview3d,
+                bounds,
+                localSize: getNonHonour3DLocalSize(object, bounds),
+            };
+        });
+        const physicalRecords = records.filter(isNonHonour3DPhysicalRecord);
+        const productBounds = unionNonHonour3DObjectBounds(physicalRecords);
+
+        if (!productBounds || productBounds.width <= 0 || productBounds.height <= 0) {
+            return getNonHonour3DNoProductSnapshot(
+                sourceCanvasWidth,
+                sourceCanvasHeight,
+                records,
+            );
+        }
+
+        const metrics = getObjectDrivenSceneMetrics(
+            productBounds,
+            sourceCanvasWidth,
+            sourceCanvasHeight,
+        );
+        const transforms = new Map(
+            records.map((record) => [
+                record.index,
+                getNonHonour3DObjectTransform(
+                    record.object,
+                    record.index,
+                    metrics,
+                    record.preview3d,
+                    record.bounds,
+                ),
+            ]),
+        );
+        const snapshots = [];
+
+        for (const record of records) {
+            let skippedReason = getNonHonour3DBaseSkippedReason(record);
+            let presentation = false;
+            let surfaceTargetTransform = null;
+
+            if (!skippedReason && isNonHonour3DDecalRecord(record)) {
+                const surfaceTarget = findNonHonour3DSurfaceTarget(
+                    records,
+                    record.preview3d.surfaceTarget,
+                );
+                const centerX = record.bounds.left + record.bounds.width / 2;
+                const centerY = record.bounds.top + record.bounds.height / 2;
+
+                if (!surfaceTarget) {
+                    skippedReason = 'no-surface-target';
+                    presentation = true;
+                } else if (!isNonHonour3DPointInsideBounds(centerX, centerY, surfaceTarget.bounds)) {
+                    skippedReason = 'presentation-outside-product';
+                    presentation = true;
+                } else {
+                    surfaceTargetTransform = transforms.get(surfaceTarget.index) || null;
+                }
+            }
+
+            if (
+                skippedReason &&
+                isNonHonour3DDecalRecord(record) &&
+                ['presentation-outside-product', 'no-surface-target'].includes(skippedReason)
+            ) {
+                presentation = true;
+            }
+
+            snapshots.push(
+                await buildNonHonour3DObjectSnapshot(record, metrics, {
+                    skippedReason,
+                    presentation,
+                    surfaceTargetTransform,
+                }),
+            );
+        }
+
+        const renderedObjects = snapshots
+            .filter((object) => object.render)
+            .sort((a, b) => a.sceneZ - b.sceneZ || a.layer - b.layer || a.fabricIndex - b.fabricIndex);
+        const renderedMeshCount = snapshots.filter(
+            (object) => object.render && !['text-decal', 'image-decal'].includes(object.geometryMode),
+        ).length;
+        const decalCount = snapshots.filter(
+            (object) => object.render && ['text-decal', 'image-decal'].includes(object.geometryMode),
+        ).length;
+
+        return {
+            mode: 'object-driven',
+            title: String(
+                currentPublishedTemplate?.name ||
+                    currentPublishedSlide?.name ||
+                    'Non-Honour 3D Preview',
+            ),
+            sourceCanvasWidth: metrics.sourceWidth,
+            sourceCanvasHeight: metrics.sourceHeight,
+            canvasAspectRatio: metrics.aspect,
+            sceneWidth: metrics.sceneWidth,
+            sceneHeight: metrics.sceneHeight,
+            sceneScale: metrics.sceneScale,
+            layerGap: metrics.layerGap,
+            cameraType: 'orthographic',
+            backgroundColor: NON_HONOUR_3D_PREVIEW_BACKGROUND,
+            productBounds: metrics.productBounds,
+            physicalObjectCount: physicalRecords.length,
+            presentationObjectCount: snapshots.filter((object) => object.presentation).length,
+            skippedObjectCount: snapshots.filter((object) => !object.render).length,
+            renderedMeshCount,
+            decalCount,
+            fullCanvasTextureUsed: false,
+            fullArtboardMeshUsed: false,
+            objects: renderedObjects,
+            normalizedObjects: snapshots,
+        };
+    }
+
+    function getNonHonour3DDebugObject(object) {
+        return {
+            name: object.name,
+            type: object.type,
+            role: object.role,
+            geometryMode: object.geometryMode,
+            surfaceTarget: object.surfaceTarget || null,
+            depth: object.depth,
+            layer: object.layer,
+            material: object.material,
+            finish: object.finish,
+            fabricIndex: object.fabricIndex,
+            fabricLeft: object.fabricLeft,
+            fabricTop: object.fabricTop,
+            fabricWidth: object.fabricWidth,
+            fabricHeight: object.fabricHeight,
+            scaleX: object.scaleX,
+            scaleY: object.scaleY,
+            angle: object.angle,
+            originX: object.originX,
+            originY: object.originY,
+            transformedLeft: object.transformedLeft,
+            transformedTop: object.transformedTop,
+            transformedWidth: object.transformedWidth,
+            transformedHeight: object.transformedHeight,
+            transformedCenterX: object.transformedCenterX,
+            transformedCenterY: object.transformedCenterY,
+            transformedBounds: {
+                left: object.transformedLeft,
+                top: object.transformedTop,
+                width: object.transformedWidth,
+                height: object.transformedHeight,
+            },
+            transformedCenter: {
+                x: object.transformedCenterX,
+                y: object.transformedCenterY,
+            },
+            productNormalizedBounds: object.productNormalizedBounds || null,
+            sceneBounds: object.sceneBounds || null,
+            normalizedX: object.normalizedX,
+            normalizedY: object.normalizedY,
+            normalizedWidth: object.normalizedWidth,
+            normalizedHeight: object.normalizedHeight,
+            normalized: {
+                x: object.normalizedX,
+                y: object.normalizedY,
+                width: object.normalizedWidth,
+                height: object.normalizedHeight,
+            },
+            localWidth: object.localWidth,
+            localHeight: object.localHeight,
+            sceneX: object.sceneX,
+            sceneY: object.sceneY,
+            sceneZ: object.sceneZ,
+            sceneWidth: object.sceneWidth,
+            sceneHeight: object.sceneHeight,
+            localSceneWidth: object.localSceneWidth,
+            localSceneHeight: object.localSceneHeight,
+            textureWidth: object.textureWidth || 0,
+            textureHeight: object.textureHeight || 0,
+            skippedReason: object.skippedReason || null,
+            fallbackUsed: Boolean(object.fallbackUsed),
+            rendered: Boolean(object.render),
+            render: Boolean(object.render),
+        };
+    }
+
+    function setObjectDrivenThreePreviewDebugState({ enabled, snapshot = null }) {
+        const objects = Array.isArray(snapshot?.normalizedObjects)
+            ? snapshot.normalizedObjects
+            : [];
+        const renderedObjects = objects.filter((object) => object.render);
+        const debugObjects = objects.map(getNonHonour3DDebugObject);
+        const canvasWidth = Number(snapshot?.sourceCanvasWidth || 0);
+        const canvasHeight = Number(snapshot?.sourceCanvasHeight || 0);
+        const templateType = String(
+            currentPublishedTemplate?.template_type ||
+                currentTemplateCategorySlug ||
+                '',
+        );
+        const editorMode = String(
+            currentPublishedTemplate?.editor_mode ||
+                editorConfig.mode ||
+                '',
+        );
+        const debug = {
+            templateType,
+            editorMode,
+            canvasWidth,
+            canvasHeight,
+            canvasAspectRatio: canvasHeight ? canvasWidth / canvasHeight : 0,
+            sceneWidth: Number(snapshot?.sceneWidth || 0),
+            sceneHeight: Number(snapshot?.sceneHeight || 0),
+            cameraType: Boolean(enabled) ? 'orthographic' : 'perspective',
+            cameraBounds: null,
+            sourceObjectCount: objects.length,
+            renderedObjectCount: renderedObjects.length,
+            productBounds: snapshot?.productBounds || null,
+            physicalObjectCount: Number(snapshot?.physicalObjectCount || 0),
+            presentationObjectCount: Number(snapshot?.presentationObjectCount || 0),
+            skippedObjectCount: Number(
+                snapshot?.skippedObjectCount ??
+                    Math.max(0, objects.length - renderedObjects.length),
+            ),
+            renderedMeshCount: Number(snapshot?.renderedMeshCount || 0),
+            decalCount: Number(snapshot?.decalCount || 0),
+            fullCanvasTextureUsed: false,
+            fullArtboardMeshUsed: false,
+            fallbackObjectCount: debugObjects.filter((object) => object.fallbackUsed).length,
+            objects: debugObjects,
+        };
+
+        if (enabled) {
+            window.__nonHonour3DDebug = debug;
+        }
+        window.__creativeHonourObject3DDebug = {
+            enabled: Boolean(enabled),
+            cameraType: debug.cameraType,
+            activeTemplateType: templateType,
+            activeEditorMode: editorMode,
+            sourceCanvasWidth: canvasWidth,
+            sourceCanvasHeight: canvasHeight,
+            objectCount: debug.sourceObjectCount,
+            renderedObjectCount: debug.renderedObjectCount,
+            skippedObjectCount: debug.skippedObjectCount,
+            objects: debugObjects,
+        };
+    }
+
+    async function buildObjectDrivenThreePreviewPayload() {
+        if (!canvas) {
+            setObjectDrivenThreePreviewDebugState({ enabled: true, snapshot: null });
+            return null;
+        }
+
+        const snapshot = await buildNonHonour3DNormalizedSnapshot();
+        setObjectDrivenThreePreviewDebugState({ enabled: true, snapshot });
+
+        return {
+            ...snapshot,
+            objects: snapshot.objects,
+        };
+    }
+
     async function buildThreePreviewPayload() {
+        if (isObjectDrivenThreePreviewTemplate()) {
+            return buildObjectDrivenThreePreviewPayload();
+        }
+
+        setObjectDrivenThreePreviewDebugState({ enabled: false, snapshot: null });
+
         const boardObject = getThreePreviewBoardSourceObject();
         const captureBounds = buildThreePreviewCaptureBounds(boardObject);
 
@@ -7203,6 +9173,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         return {
+            mode: 'board',
             title: String(currentPublishedTemplate?.name || currentPublishedSlide?.name || 'Honour Board 3D Preview'),
             textureDataUrl,
             shape,
@@ -7770,6 +9741,102 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             .filter(Boolean).length;
     }
 
+    function isColumnSubtitleTextObject(object) {
+        if (!object) return false;
+
+        const name = String(object.name || object.aiTarget || '');
+        const role = String(object.editorRole || object.aiRole || object.semanticType || '');
+        const text = String(object.text || '').trim();
+
+        return (
+            /^column-heading-\d+$/i.test(name) ||
+            role === 'column-heading' ||
+            /^Sub Title [A-E]$/i.test(text)
+        );
+    }
+
+    function collectTextStyleFills(styles) {
+        const fills = [];
+
+        if (Array.isArray(styles)) {
+            styles.forEach((range) => {
+                const fill = range?.style?.fill;
+                if (fill) fills.push(String(fill));
+            });
+            return fills;
+        }
+
+        if (styles && typeof styles === 'object') {
+            Object.values(styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    const fill = charStyle?.fill;
+                    if (fill) fills.push(String(fill));
+                });
+            });
+        }
+
+        return fills;
+    }
+
+    function replaceTextStyleFills(styles, fill) {
+        if (!styles || !fill) return false;
+
+        if (Array.isArray(styles)) {
+            let changed = false;
+            styles.forEach((range) => {
+                if (range?.style && range.style.fill !== fill) {
+                    range.style.fill = fill;
+                    changed = true;
+                }
+            });
+            return changed;
+        }
+
+        if (typeof styles === 'object') {
+            let changed = false;
+            Object.values(styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    if (charStyle && typeof charStyle === 'object' && charStyle.fill !== fill) {
+                        charStyle.fill = fill;
+                        changed = true;
+                    }
+                });
+            });
+            return changed;
+        }
+
+        return false;
+    }
+
+    function normalizeColumnSubtitleTextObject(object) {
+        if (!isColumnSubtitleTextObject(object)) return;
+
+        object.set({
+            selectable: true,
+            evented: true,
+            editable: object.editable !== false,
+            lockMovementX: false,
+            lockMovementY: false,
+        });
+
+        const objectFill = object.fill ? String(object.fill) : '';
+        const styleFills = collectTextStyleFills(object.styles);
+        const uniqueStyleFills = Array.from(new Set(styleFills.map((fill) => fill.toLowerCase())));
+
+        if (
+            objectFill &&
+            uniqueStyleFills.length === 1 &&
+            uniqueStyleFills[0] !== objectFill.toLowerCase()
+        ) {
+            replaceTextStyleFills(object.styles, objectFill);
+        }
+
+        refreshTextObjectLayout(object);
+        if (typeof object.setCoords === 'function') object.setCoords();
+    }
+
     function ensureTemplateTextLineBaselines(targetCanvas = canvas) {
         if (!targetCanvas) return;
 
@@ -7786,6 +9853,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             if (object.textBaseline === 'alphabetical') {
                 object.set('textBaseline', 'alphabetic');
             }
+
+            normalizeColumnSubtitleTextObject(object);
 
             const role = String(object.editorRole || '');
             const hasTrackedBaseline = Number.isFinite(
@@ -8098,6 +10167,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function resolveTemplateHydrationSize(templateMeta, payload, pricingData = null) {
         const templateSizeKey = normalizeTemplateSizeKey(
+            templateMeta?.variantSizeKey ??
+            templateMeta?.variant_size_key ??
             templateMeta?.boardSizeKey ??
             templateMeta?.board_size_key ??
             '',
@@ -8237,44 +10308,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const bounds = getPrimaryCompositionBounds();
         if (!bounds) return;
 
-        const currentWidth = Number(canvas.getWidth() || 0);
-        const currentHeight = Number(canvas.getHeight() || 0);
-        const boundsWidth = Math.max(1, bounds.right - bounds.left);
-        const boundsHeight = Math.max(1, bounds.bottom - bounds.top);
-
-        const requiredWidth = Math.max(currentWidth, Math.ceil(boundsWidth + padding * 2));
-        const requiredHeight = Math.max(currentHeight, Math.ceil(boundsHeight + padding * 2));
-
-        let resized = false;
-        if (requiredWidth !== currentWidth || requiredHeight !== currentHeight) {
-            canvas.setDimensions({ width: requiredWidth, height: requiredHeight });
-            if (holder) {
-                holder.dataset.baseWidth = String(requiredWidth);
-                holder.dataset.baseHeight = String(requiredHeight);
-            }
-            resized = true;
-        }
-
-        const refreshedBounds = resized ? getPrimaryCompositionBounds() || bounds : bounds;
-        const canvasWidth = Number(canvas.getWidth() || requiredWidth || currentWidth || 0);
-        const canvasHeight = Number(canvas.getHeight() || requiredHeight || currentHeight || 0);
-        const compositionWidth = Math.max(1, refreshedBounds.right - refreshedBounds.left);
-        const compositionHeight = Math.max(1, refreshedBounds.bottom - refreshedBounds.top);
-        const targetLeft = Math.max(padding, (canvasWidth - compositionWidth) / 2);
-        const targetTop = Math.max(padding, (canvasHeight - compositionHeight) / 2);
-        const offsetX = targetLeft - refreshedBounds.left;
-        const offsetY = targetTop - refreshedBounds.top;
-
-        if (offsetX || offsetY) {
-            canvas.getObjects().forEach((object) => {
-                object.left = Number(object.left || 0) + offsetX;
-                object.top = Number(object.top || 0) + offsetY;
-                if (typeof object.setCoords === 'function') {
-                    object.setCoords();
-                }
-            });
-        }
-
         canvas.requestRenderAll();
         if (guideManager) guideManager.refresh();
     }
@@ -8303,9 +10336,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             : 72;
         const viewportWidth = Math.max(320, workspaceViewport.clientWidth - padding);
         const viewportHeight = Math.max(260, workspaceViewport.clientHeight - padding);
-        const compositionBounds = options.fitToContent === false
-            ? null
-            : getPrimaryCompositionBounds();
+        const compositionBounds =
+            isNonHonourProductEditor() || options.fitToContent === false
+                ? null
+                : getPrimaryCompositionBounds();
 
         const targetWidth = compositionBounds
             ? Math.max(1, compositionBounds.right - compositionBounds.left)
@@ -8397,7 +10431,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function isFillableObject(object) {
         return Boolean(
             object &&
-            ['rect', 'circle', 'triangle', 'polygon', 'path'].includes(
+            ['rect', 'circle', 'ellipse', 'triangle', 'polygon', 'path'].includes(
                 String(object.type || ''),
             ),
         );
@@ -9804,7 +11838,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             Math.max(18, boardBounds.height * 0.05),
         );
     }
-
     function getSmoothHillGeometry(width, height) {
         const w = Math.max(1, Number(width || 1));
         const h = Math.max(1, Number(height || 1));
@@ -9831,71 +11864,59 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             rightControl2X: Math.round(w * 0.82 * 1000) / 1000,
         };
     }
-
     function getBoardShapePath(styleKey, width, height) {
-        const utils = window.HONOUR_BOARD_TEMPLATE_UTILS || {};
-        if (typeof utils.createHonourBoardShapePath === 'function') {
-            return utils.createHonourBoardShapePath(styleKey, width, height);
-        }
-
         const radius = 20;
-        if (styleKey === 'gable-top') {
-            const roofBaseY = Math.round(height * 0.23);
-            return `M 0 ${roofBaseY} L ${width / 2} 0 L ${width} ${roofBaseY} L ${width} ${height - radius} Q ${width} ${height} ${width - radius} ${height} L ${radius} ${height} Q 0 ${height} 0 ${height - radius} Z`;
-        }
+
+        // Keep Hill Top under local control so the same corrected geometry
+        // is used regardless of the external template utility.
         if (styleKey === 'hill-top') {
             return getHillPanelPath(width, height, radius);
         }
 
-        return `M ${radius} 0 L ${width - radius} 0 Q ${width} 0 ${width} ${radius} L ${width} ${height - radius} Q ${width} ${height} ${width - radius} ${height} L ${radius} ${height} Q 0 ${height} 0 ${height - radius} L 0 ${radius} Q 0 0 ${radius} 0 Z`;
-    }
-
-    function getCanonicalModularShapePoints(styleKey, width, height) {
         const utils = window.HONOUR_BOARD_TEMPLATE_UTILS || {};
-        if (typeof utils.createHonourBoardModularShapePoints === 'function') {
-            return utils.createHonourBoardModularShapePoints(styleKey, width, height);
+        if (typeof utils.createHonourBoardShapePath === 'function') {
+            return utils.createHonourBoardShapePath(
+                styleKey,
+                width,
+                height,
+            );
         }
 
+        if (styleKey === 'gable-top') {
+            const roofBaseY = Math.round(height * 0.23);
+
+            return `M 0 ${roofBaseY}
+            L ${width / 2} 0
+            L ${width} ${roofBaseY}
+            L ${width} ${height - radius}
+            Q ${width} ${height} ${width - radius} ${height}
+            L ${radius} ${height}
+            Q 0 ${height} 0 ${height - radius}
+            Z`;
+        }
+
+        return `M ${radius} 0
+        L ${width - radius} 0
+        Q ${width} 0 ${width} ${radius}
+        L ${width} ${height - radius}
+        Q ${width} ${height} ${width - radius} ${height}
+        L ${radius} ${height}
+        Q 0 ${height} 0 ${height - radius}
+        L 0 ${radius}
+        Q 0 0 ${radius} 0
+        Z`;
+    }
+    function getCanonicalModularShapePoints(styleKey, width, height) {
         const w = Math.max(1, Number(width || 1));
         const h = Math.max(1, Number(height || 1));
 
-        if (styleKey === 'gable') {
-            const roofBaseY = Math.round(h * 0.23);
-            return [
-                { x: 0, y: roofBaseY },
-                { x: Math.round(w / 2), y: 0 },
-                { x: w, y: roofBaseY },
-                { x: w, y: h },
-                { x: 0, y: h },
-            ];
-        }
-
+        /*
+         * Hill must be handled locally.
+         *
+         * A Fabric Polygon cannot contain a real Bézier curve, so use enough
+         * sampled points that the outline appears smooth while remaining editable.
+         */
         if (styleKey === 'hill') {
-            const roundPoint = (value) => Math.round(value * 1000) / 1000;
-            const sampleCubic = (start, control1, control2, end, t) => {
-                const inv = 1 - t;
-                const inv2 = inv * inv;
-                const t2 = t * t;
-
-                return {
-                    x:
-                        inv2 * inv * start.x +
-                        3 * inv2 * t * control1.x +
-                        3 * inv * t2 * control2.x +
-                        t2 * t * end.x,
-                    y:
-                        inv2 * inv * start.y +
-                        3 * inv2 * t * control1.y +
-                        3 * inv * t2 * control2.y +
-                        t2 * t * end.y,
-                };
-            };
-            const sampleCurve = (start, control1, control2, end) =>
-                Array.from({ length: sampleCount }, (_, index) => {
-                    const t = (index + 1) / sampleCount;
-                    return sampleCubic(start, control1, control2, end, t);
-                });
-
             const {
                 shoulderY,
                 peakY,
@@ -9905,28 +11926,128 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 rightControl1X,
                 rightControl2X,
             } = getSmoothHillGeometry(w, h);
-            const leftShoulder = { x: 0, y: shoulderY };
-            const centerPeak = { x: Math.round(w * 0.5), y: peakY };
-            const rightShoulder = { x: w, y: shoulderY };
+
+            const roundPoint = (value) =>
+                Math.round(value * 1000) / 1000;
+
+            const sampleCubic = (
+                start,
+                control1,
+                control2,
+                end,
+                t,
+            ) => {
+                const inverse = 1 - t;
+
+                return {
+                    x:
+                        inverse ** 3 * start.x +
+                        3 * inverse ** 2 * t * control1.x +
+                        3 * inverse * t ** 2 * control2.x +
+                        t ** 3 * end.x,
+                    y:
+                        inverse ** 3 * start.y +
+                        3 * inverse ** 2 * t * control1.y +
+                        3 * inverse * t ** 2 * control2.y +
+                        t ** 3 * end.y,
+                };
+            };
+
+            const segmentCount = sampleCount;
+
+            const sampleCurve = (
+                start,
+                control1,
+                control2,
+                end,
+            ) =>
+                Array.from({ length: segmentCount }, (_, index) => {
+                    const t = (index + 1) / segmentCount;
+                    const point = sampleCubic(
+                        start,
+                        control1,
+                        control2,
+                        end,
+                        t,
+                    );
+
+                    return {
+                        x: roundPoint(point.x),
+                        y: roundPoint(point.y),
+                    };
+                });
+
+            const leftShoulder = {
+                x: 0,
+                y: shoulderY,
+            };
+
+            const centrePeak = {
+                x: w * 0.5,
+                y: peakY,
+            };
+
+            const rightShoulder = {
+                x: w,
+                y: shoulderY,
+            };
+
             const leftCurve = sampleCurve(
                 leftShoulder,
-                { x: leftControl1X, y: shoulderY },
-                { x: leftControl2X, y: peakY },
-                centerPeak,
+                {
+                    x: leftControl1X,
+                    y: shoulderY,
+                },
+                {
+                    x: leftControl2X,
+                    y: peakY,
+                },
+                centrePeak,
             );
+
             const rightCurve = sampleCurve(
-                centerPeak,
-                { x: rightControl1X, y: peakY },
-                { x: rightControl2X, y: shoulderY },
+                centrePeak,
+                {
+                    x: rightControl1X,
+                    y: peakY,
+                },
+                {
+                    x: rightControl2X,
+                    y: shoulderY,
+                },
                 rightShoulder,
             );
 
             return [
                 leftShoulder,
-                ...leftCurve.slice(0, -1).map((point) => ({ x: roundPoint(point.x), y: roundPoint(point.y) })),
-                centerPeak,
-                ...rightCurve.slice(0, -1).map((point) => ({ x: roundPoint(point.x), y: roundPoint(point.y) })),
+                ...leftCurve.slice(0, -1),
+                centrePeak,
+                ...rightCurve.slice(0, -1),
                 rightShoulder,
+                { x: w, y: h },
+                { x: 0, y: h },
+            ];
+        }
+
+        const utils = window.HONOUR_BOARD_TEMPLATE_UTILS || {};
+        if (
+            typeof utils.createHonourBoardModularShapePoints ===
+            'function'
+        ) {
+            return utils.createHonourBoardModularShapePoints(
+                styleKey,
+                width,
+                height,
+            );
+        }
+
+        if (styleKey === 'gable') {
+            const roofBaseY = Math.round(h * 0.23);
+
+            return [
+                { x: 0, y: roofBaseY },
+                { x: Math.round(w / 2), y: 0 },
+                { x: w, y: roofBaseY },
                 { x: w, y: h },
                 { x: 0, y: h },
             ];
@@ -10200,7 +12321,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function getBoardFinishPricingOptions() {
-        const boardTypeKey = honourBoardPricingState.boardTypeKey || '';
         const configuredFinishPricing = Array.isArray(
             getExportSettings().finishPricing,
         )
@@ -10223,14 +12343,13 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const extraKey = getBoardFinishExtraKey(finishKey);
             const configured = configuredByKey[finishKey] || null;
             const extra = extraKey ? extraByKey[extraKey] : null;
-            const isIncluded =
-                finishKey === getDefaultBoardFinishKeyForBoardType(boardTypeKey);
+            const isIncluded = finishKey === 'light-oak';
 
             return {
                 key: finishKey,
                 extraKey,
                 label: isIncluded
-                    ? getBoardFinishDisplayLabel(finishKey)
+                    ? 'Light Oak'
                     : configured?.label || getBoardFinishDisplayLabel(finishKey),
                 price: isIncluded
                     ? 0
@@ -10276,6 +12395,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         replaceBoardBackgroundImagesWithEditableObjects();
 
         const normalizedFinishKey = normalizeBoardFinishKey(finishKey);
+        const isWoodBoard = getActiveBoardTypeConfig()?.material === 'wood';
+        if (!isWoodBoard || ['clear', 'frosted-green-edge'].includes(normalizedFinishKey)) {
+            return false;
+        }
         const target =
             options.target && isLiveCanvasObject(options.target)
                 ? options.target
@@ -10765,7 +12888,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const boardFinishSection =
             document.getElementById('boardFinishSection');
         const boardSizeSelect = document.getElementById('boardSizeSelect');
-        const boardSizeSection = document.getElementById('boardSizeSection');
         const templates = getAvailableTemplates();
         const boardTypes = Object.values(
             getHonourBoardPrototypeConfig().boardTypes || {},
@@ -10796,8 +12918,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             (template) =>
                 template.boardTypeKey === honourBoardPricingState.boardTypeKey,
         );
-        const allowStyleFallback =
-            !isTemplateMode || !isInitialTemplateBootstrapPending;
         const boardTypeStyles = Object.values(
             getBoardTypeConfig(honourBoardPricingState.boardTypeKey)?.styles ||
             {},
@@ -10851,19 +12971,22 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardStyleKey || '';
         }
 
+        const boardVariants = getMatchingTemplateVariants({
+            boardTypeKey: honourBoardPricingState.boardTypeKey,
+            boardStyleKey: honourBoardPricingState.boardStyleKey,
+        });
         const selectedTemplate =
             findTemplateVariantEntry(
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             ) ||
-            (allowStyleFallback && !honourBoardPricingState.sizeKey
-                ? styles.find(
-                    (template) =>
-                        template.boardStyleKey ===
-                        honourBoardPricingState.boardStyleKey,
-                ) || styles[0]
+            (!honourBoardPricingState.sizeKey
+                ? boardVariants[0]
                 : null) ||
             null;
         if (selectedTemplate) {
@@ -10883,7 +13006,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         honourBoardPricingState.finishKey = finishSync.finishKey;
         honourBoardPricingState.extras = finishSync.extras;
 
-        const finishEntries = getPricingFinishEntries(pricingData);
+        const variantFinishEntries = Array.from(
+            new Map(
+                styles
+                    .filter(
+                        (template) =>
+                            template.boardStyleKey ===
+                            honourBoardPricingState.boardStyleKey,
+                    )
+                    .map((template) => [
+                        normalizeBoardFinishKey(template.defaultFinishKey || ''),
+                        {
+                            key: template.defaultFinishKey || '',
+                            label:
+                                getBoardFinishDisplayLabel(
+                                    template.defaultFinishKey || '',
+                                ) ||
+                                template.defaultFinishKey ||
+                                'Default',
+                        },
+                    ]),
+            ).values(),
+        ).filter((entry) => entry.key);
+        const finishEntries = variantFinishEntries.length
+            ? variantFinishEntries
+            : getPricingFinishEntries(pricingData);
         if (boardFinishSelect && boardFinishSection) {
             if (!finishEntries.length) {
                 boardFinishSection.classList.add('hidden');
@@ -10921,7 +13068,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const currentSizeKey = normalizeTemplateSizeKey(
                 honourBoardPricingState.sizeKey,
             );
+            const draftPreferredSizeKey = isTemplateMode && !currentPublishedTemplate
+                ? normalizeTemplateSizeKey(
+                    draftTemplate.board_size_key ||
+                    draftTemplate.boardSizeKey ||
+                    draftTemplate.variant_size_key ||
+                    draftTemplate.variantSizeKey ||
+                    '',
+                )
+                : '';
             honourBoardPricingState.sizeKey =
+                draftPreferredSizeKey ||
                 preferredSizeKey ||
                 (preserveCurrentSizeKey &&
                     currentSizeKey &&
@@ -10932,48 +13089,38 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             );
             if (selectedVariant) {
                 honourBoardPricingState.templateId = selectedVariant.id;
             }
-            const hasSizes = sizeEntries.length > 0;
-            if (boardSizeSection) {
-                boardSizeSection.classList.toggle('hidden', !hasSizes);
-            }
-            if (!hasSizes) {
-                boardSizeSelect.disabled = true;
-                boardSizeSelect.setAttribute('aria-disabled', 'true');
-                boardSizeSelect.innerHTML =
-                    '<option value="">No saved board sizes available</option>';
-                boardSizeSelect.value = '';
-            } else {
-                boardSizeSelect.disabled = false;
-                boardSizeSelect.removeAttribute('aria-disabled');
-                const renderedSizeEntries =
-                    honourBoardPricingState.sizeKey &&
-                    !sizes[honourBoardPricingState.sizeKey]
-                        ? [
-                            [
-                                honourBoardPricingState.sizeKey,
-                                {
-                                    label: formatBoardSizeLabel(
-                                        honourBoardPricingState.sizeKey,
-                                    ),
-                                    price: 'POA',
-                                },
-                            ],
-                            ...sizeEntries,
-                        ]
-                        : sizeEntries;
-                boardSizeSelect.innerHTML = renderedSizeEntries
-                    .map(
-                        ([key, entry]) =>
-                            `<option value="${key}">${entry.label || key}${entry.price === 'POA' ? ' - POA' : ` - ${formatCurrencyValue(entry.price)}`}</option>`,
-                    )
-                    .join('');
-                boardSizeSelect.value = honourBoardPricingState.sizeKey || '';
-            }
+            const renderedSizeEntries =
+                honourBoardPricingState.sizeKey &&
+                !sizes[honourBoardPricingState.sizeKey]
+                    ? [
+                        [
+                            honourBoardPricingState.sizeKey,
+                            {
+                                label: formatBoardSizeLabel(
+                                    honourBoardPricingState.sizeKey,
+                                ),
+                                price: 'POA',
+                                templateId: '',
+                            },
+                        ],
+                        ...sizeEntries,
+                    ]
+                    : sizeEntries;
+            boardSizeSelect.innerHTML = renderedSizeEntries
+                .map(
+                    ([key, entry]) =>
+                        `<option value="${key}" data-template-id="${entry.templateId || ''}">${entry.label || key}${entry.price === 'POA' ? ' - POA' : ` - ${formatCurrencyValue(entry.price)}`}</option>`,
+                )
+                .join('');
+            boardSizeSelect.value = honourBoardPricingState.sizeKey || '';
         }
     }
 
@@ -11484,9 +13631,37 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 .map((component) =>
                     Math.round(component / count).toString(16).padStart(2, '0'),
                 )
+            .join('')
+            .toUpperCase()
+        );
+    }
+
+    function mixHexColors(left, right, ratio = 0.5) {
+        const leftHex = normalizeHex(left) || '#000000';
+        const rightHex = normalizeHex(right) || '#000000';
+        const weight = clamp(Number(ratio || 0.5), 0, 1);
+        const leftRgb = hexToRgb(leftHex);
+        const rightRgb = hexToRgb(rightHex);
+        const mix = (leftChannel, rightChannel) => Math.round(leftChannel * (1 - weight) + rightChannel * weight);
+        return (
+            '#' +
+            [mix(leftRgb.r, rightRgb.r), mix(leftRgb.g, rightRgb.g), mix(leftRgb.b, rightRgb.b)]
+                .map((component) => component.toString(16).padStart(2, '0'))
                 .join('')
                 .toUpperCase()
         );
+    }
+
+    function buildAiGradientStops(baseColor, gradientType = 'linear') {
+        const normalizedBase = normalizeHex(baseColor) || '#4F84D8';
+        const highlight = mixHexColors(normalizedBase, '#FFFFFF', gradientType === 'radial' ? 0.44 : 0.32);
+        const shadow = mixHexColors(normalizedBase, '#111111', gradientType === 'radial' ? 0.22 : 0.14);
+
+        return normalizeGradientStops([
+            { offset: 0, color: highlight },
+            { offset: 50, color: normalizedBase },
+            { offset: 100, color: shadow },
+        ]);
     }
 
     function resolveReadableTextColor(backgroundHex, candidates, minimumRatio = 4.5) {
@@ -11576,6 +13751,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const solidColor =
             normalizeHex(action.solid_color || getDefaultEditableBoardBackgroundFill()) ||
             getDefaultEditableBoardBackgroundFill();
+        const gradientType = String(
+            action.gradient_type ||
+            backgroundConfig.gradientType ||
+            'linear',
+        ).trim() || 'linear';
         const gradientStops = normalizeGradientStops(
             action.gradient_stops || backgroundConfig.gradientStops || [],
         );
@@ -11590,6 +13770,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     action.background_base_color,
                 ),
             ) || estimateAiThemeBackgroundHex(fillMode, patternPreset, solidColor, gradientStops, action.background_base_color);
+        const resolvedGradientStops =
+            fillMode === 'gradient' && gradientStops.length === 0
+                ? buildAiGradientStops(backgroundBaseColor || solidColor, gradientType)
+                : gradientStops;
 
         const palette = {
             title: '#2F1B13',
@@ -11722,7 +13906,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             fillMode,
             patternPreset,
             solidColor,
-            gradientStops,
+            gradientType,
+            gradientStops: resolvedGradientStops,
             gradientAngle: Number(action.gradient_angle || backgroundConfig.gradientAngle || 90) || 90,
             backgroundBaseColor,
             themeName: String(action.theme_name || '').trim() || null,
@@ -11812,7 +13997,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const empty = document.createElement('div');
             empty.className = 'guide-empty';
             empty.textContent =
-                'No guidelines yet. Drag from the top ruler for horizontal guides or the left ruler for vertical guides.';
+                'No guides yet. Drag from the top ruler for horizontal guides or the left ruler for vertical guides.';
             guideList.appendChild(empty);
             return;
         }
@@ -12111,6 +14296,56 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         controlTooltipState.activeKey = controlKey || '';
         el.style.opacity = '1';
         positionControlTooltip(event);
+    }
+
+    function ensureHoverObjectLabel() {
+        if (hoverLabelState.element) return hoverLabelState.element;
+        const el = document.createElement('div');
+        el.className = 'hover-object-label';
+        document.body.appendChild(el);
+        hoverLabelState.element = el;
+        return el;
+    }
+
+    function hideHoverObjectLabel() {
+        const el = hoverLabelState.element;
+        if (!el) return;
+        hoverLabelState.visible = false;
+        hoverLabelState.activeKey = '';
+        el.style.opacity = '0';
+        el.style.transform = 'translate(-9999px, -9999px)';
+    }
+
+    function showHoverObjectLabel(text, event) {
+        if (!text) {
+            hideHoverObjectLabel();
+            return;
+        }
+
+        const el = ensureHoverObjectLabel();
+        const pointer = event?.e || event || {};
+        const x = Number(pointer.clientX || pointer.pageX || 0);
+        const y = Number(pointer.clientY || pointer.pageY || 0);
+        hoverLabelState.visible = true;
+        hoverLabelState.activeKey = text;
+        el.textContent = text;
+        el.style.opacity = '1';
+        el.style.transform = `translate(${Math.round(x + 14)}px, ${Math.round(y + 14)}px)`;
+    }
+
+    function getHoverLabelForObject(object) {
+        if (!object) return '';
+        if (isEditableBoardBackgroundObject(object)) return 'Board background';
+        if (isEditableTextObject(object)) return 'Text';
+        if (String(object.type || '') === 'image') return 'Image';
+        if (
+            isShapeSelection(object) ||
+            isFillableObject(object) ||
+            String(object.type || '') === 'line'
+        ) {
+            return 'Shape';
+        }
+        return '';
     }
 
     function getTooltipForControl(target, controlKey) {
@@ -13561,19 +15796,26 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         function syncRulerViewport() {
-            const shellStyles = window.getComputedStyle(stageShell);
-            const offsetX = parseFloat(shellStyles.paddingLeft) || 0;
-            const offsetY = parseFloat(shellStyles.paddingTop) || 0;
-            const translateX = Math.max(
-                workspaceViewport.scrollLeft - offsetX,
-                0,
-            );
-            const translateY = Math.max(
-                workspaceViewport.scrollTop - offsetY,
-                0,
-            );
+            const shellRect = stageShell.getBoundingClientRect();
+            const canvasRect = holder.getBoundingClientRect();
+            const canvasLeft = Math.round(canvasRect.left - shellRect.left);
+            const canvasTop = Math.round(canvasRect.top - shellRect.top);
+            const canvasWidth = Math.max(Math.round(canvasRect.width), 1);
+            const canvasHeight = Math.max(Math.round(canvasRect.height), 1);
+            const corner = editorRulers.querySelector('.ruler-corner');
 
-            editorRulers.style.transform = `translate(${translateX}px, ${translateY}px)`;
+            editorRulers.style.transform = 'none';
+            topRuler.style.left = `${canvasLeft}px`;
+            topRuler.style.top = `${canvasTop - RULER_SIZE}px`;
+            topRuler.style.width = `${canvasWidth}px`;
+            leftRuler.style.left = `${canvasLeft - RULER_SIZE}px`;
+            leftRuler.style.top = `${canvasTop}px`;
+            leftRuler.style.height = `${canvasHeight}px`;
+
+            if (corner) {
+                corner.style.left = `${canvasLeft - RULER_SIZE}px`;
+                corner.style.top = `${canvasTop - RULER_SIZE}px`;
+            }
         }
 
         function emitGuideState() {
@@ -13784,20 +16026,15 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             if (!ctx) return;
 
             const dpr = window.devicePixelRatio || 1;
-            const shellRect = stageShell.getBoundingClientRect();
-            const stageRect = stageFrame.getBoundingClientRect();
-            const rulerRect =
-                orientation === 'horizontal'
-                    ? topRuler.getBoundingClientRect()
-                    : leftRuler.getBoundingClientRect();
+            const canvasRect = holder.getBoundingClientRect();
             const logicalWidth =
                 orientation === 'horizontal'
-                    ? Math.max(Math.round(shellRect.width - RULER_SIZE), 1)
+                    ? Math.max(Math.round(canvasRect.width), 1)
                     : RULER_SIZE;
             const logicalHeight =
                 orientation === 'horizontal'
                     ? RULER_SIZE
-                    : Math.max(Math.round(shellRect.height - RULER_SIZE), 1);
+                    : Math.max(Math.round(canvasRect.height), 1);
 
             ctx.canvas.width = Math.round(logicalWidth * dpr);
             ctx.canvas.height = Math.round(logicalHeight * dpr);
@@ -13819,10 +16056,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 orientation === 'horizontal'
                     ? canvas.getWidth()
                     : canvas.getHeight();
-            const canvasOffset =
-                orientation === 'horizontal'
-                    ? stageRect.left - rulerRect.left
-                    : stageRect.top - rulerRect.top;
+            const canvasOffset = 0;
 
             const majorStep = 100;
             let tickStep = 100;
@@ -14739,10 +16973,122 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         return '';
     }
 
+    function sanitizeCanvasJsonBeforeLoad(value) {
+        if (typeof value === 'string') {
+            try {
+                return sanitizeCanvasJsonBeforeLoad(JSON.parse(value));
+            } catch {
+                return value;
+            }
+        }
+
+        if (Array.isArray(value)) {
+            return value.map((entry) => sanitizeCanvasJsonBeforeLoad(entry));
+        }
+
+        if (!value || typeof value !== 'object') {
+            return value;
+        }
+
+        const sanitized = {};
+        const objectType = String(value.type || '').toLowerCase();
+        const isTextObject = ['text', 'i-text', 'textbox'].includes(objectType);
+
+        Object.entries(value).forEach(([key, entry]) => {
+            if (key === 'textBaseline' && entry === 'alphabetical') {
+                sanitized[key] = 'alphabetic';
+                return;
+            }
+
+            if (isTextObject && key === 'text') {
+                sanitized[key] = String(entry ?? '');
+                return;
+            }
+
+            if (isTextObject && key === 'styles') {
+                if (!entry || Array.isArray(entry) || typeof entry !== 'object') {
+                    sanitized[key] = {};
+                    return;
+                }
+            }
+
+            sanitized[key] = sanitizeCanvasJsonBeforeLoad(entry);
+        });
+
+        if (isTextObject && !Object.prototype.hasOwnProperty.call(sanitized, 'styles')) {
+            sanitized.styles = {};
+        }
+
+        return sanitized;
+    }
+
+    function normalizeCanvasTextStylesForSerialization(targetCanvas) {
+        if (!targetCanvas?.getObjects) {
+            return;
+        }
+
+        const visit = (object) => {
+            if (!object || typeof object !== 'object') {
+                return;
+            }
+
+            const objectType = String(object.type || '').toLowerCase();
+            if (['text', 'i-text', 'textbox'].includes(objectType)) {
+                if (!object.styles || Array.isArray(object.styles) || typeof object.styles !== 'object') {
+                    object.styles = {};
+                }
+
+                if (object.textBaseline === 'alphabetical') {
+                    object.set?.('textBaseline', 'alphabetic');
+                }
+            }
+
+            if (Array.isArray(object._objects)) {
+                object._objects.forEach(visit);
+            }
+        };
+
+        targetCanvas.getObjects().forEach(visit);
+    }
+
+    function patchFabricTextBaselineHandling() {
+        const textPrototype = window.fabric?.Text?.prototype;
+
+        if (!textPrototype || textPrototype.__creativeHonourTextBaselinePatched) {
+            return;
+        }
+
+        textPrototype._setTextStyles = function _setTextStyles(
+            ctx,
+            charStyle,
+            forMeasuring,
+        ) {
+            ctx.textBaseline = 'alphabetic';
+            if (this.path) {
+                switch (this.pathAlign) {
+                    case 'center':
+                        ctx.textBaseline = 'middle';
+                        break;
+                    case 'ascender':
+                        ctx.textBaseline = 'top';
+                        break;
+                    case 'descender':
+                        ctx.textBaseline = 'bottom';
+                        break;
+                    default:
+                        break;
+                }
+            }
+            ctx.font = this._getFontDeclaration(charStyle, forMeasuring);
+        };
+
+        textPrototype.__creativeHonourTextBaselinePatched = true;
+    }
+
     function loadCanvasJson(targetCanvas, json) {
         return new Promise((resolve, reject) => {
             try {
-                targetCanvas.loadFromJSON(json, () => {
+                targetCanvas.loadFromJSON(sanitizeCanvasJsonBeforeLoad(json), () => {
                     rehydrateAdvancedFills(targetCanvas);
                     targetCanvas.renderAll();
                     resolve(targetCanvas);
@@ -15292,26 +17638,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const totals = resolveQuoteTotals();
         const selectedTemplate = getSelectedTemplatePricing();
         const selectedSize = totals.size;
+        const presentation = getActiveTemplateQuoteBuilderDefinition();
+        const templateLabel =
+            currentTemplateCategorySlug === 'honour-boards'
+                ? 'Custom board'
+                : `Custom ${presentation.template_label || 'template'}`;
 
         return [
-            ['Template', selectedTemplate?.name || 'Custom board'],
+            ['Template', selectedTemplate?.name || templateLabel],
             [
-                'Board type',
+                presentation.type_label || 'Type',
                 humanizeKey(honourBoardPricingState.boardTypeKey) ||
                 'Not selected',
             ],
             [
-                'Board style',
+                presentation.style_label || 'Style',
                 humanizeKey(honourBoardPricingState.boardStyleKey) ||
                 'Not selected',
             ],
             [
-                'Finish',
+                presentation.finish_label || 'Finish',
                 getBoardFinishDisplayLabel(honourBoardPricingState.finishKey) ||
                 'Not selected',
             ],
             [
-                'Size',
+                presentation.size_label || 'Size',
                 selectedSize?.label ||
                 honourBoardPricingState.sizeKey ||
                 'Not selected',
@@ -15885,6 +18236,38 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
 
+    function isFreshTemplateCreateRoute() {
+        return Boolean(
+            isTemplateMode &&
+            typeof window !== 'undefined' &&
+            /\/editor\/templates\/create\/?$/.test(window.location?.pathname || ''),
+        );
+    }
+
+    function getEditorRouteContext() {
+        const path = typeof window !== 'undefined' ? window.location?.pathname || '' : '';
+
+        return {
+            mode: String(editorConfig.mode || ''),
+            path,
+            templateId: isTemplateMode
+                ? String(initialTemplateRouteId || currentPublishedTemplate?.id || '')
+                : '',
+            slideId: currentPublishedSlide?.id ? String(currentPublishedSlide.id) : '',
+        };
+    }
+
+    function routeContextsMatch(currentContext, persistedContext) {
+        if (!currentContext || !persistedContext) return false;
+
+        return (
+            String(currentContext.mode || '') === String(persistedContext.mode || '') &&
+            String(currentContext.path || '') === String(persistedContext.path || '') &&
+            String(currentContext.templateId || '') === String(persistedContext.templateId || '') &&
+            String(currentContext.slideId || '') === String(persistedContext.slideId || '')
+        );
+    }
+
     function saveState() {
         if (!canvas || isRestoring || window.__creativeHonourEditorRestoringAiState) return;
         const json = JSON.stringify(canvas.toJSON(SERIALIZE_PROPS));
@@ -15896,11 +18279,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         historyIndex = history.length - 1;
         try {
             window.localStorage.setItem(
-                HISTORY_STORAGE_KEY,
+                'creativeHonourEditorHistory:v1',
                 JSON.stringify({
                     history,
                     historyIndex,
-                    routeContext: getPersistedEditorContext(),
+                    routeContext: getEditorRouteContext(),
                 }),
             );
         } catch (error) {
@@ -15908,16 +18291,248 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 history = [json];
                 historyIndex = 0;
                 window.localStorage.setItem(
-                    HISTORY_STORAGE_KEY,
+                    'creativeHonourEditorHistory:v1',
                     JSON.stringify({
                         history,
                         historyIndex,
-                        routeContext: getPersistedEditorContext(),
+                        routeContext: getEditorRouteContext(),
                     }),
                 );
             } catch (compactError) {
                 console.warn('Unable to persist editor history:', compactError);
             }
+        }
+    }
+
+    const AI_SESSION_STORAGE_KEY = 'quoteEditorAiSessionSnapshot:v1';
+    const AI_PRICING_SNAPSHOT_STORAGE_KEY = 'quoteEditorAiPricingSnapshot:v1';
+    const AI_ACTION_LOG_STORAGE_KEY = 'quoteEditorAiActionLog:v1';
+
+    function prepareAiSessionSnapshotForStorage(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return null;
+
+        return {
+            snapshot_kind: 'action_log_only',
+            activeTemplateId: snapshot.activeTemplateId || null,
+            aiMutationToken: Number(snapshot.aiMutationToken || 0) || 0,
+            pricingState: cloneAiSessionData(snapshot.pricingState || null),
+            currentPublishedSlide: cloneAiSessionData(snapshot.currentPublishedSlide || null),
+            currentPublishedTemplate: cloneAiSessionData(snapshot.currentPublishedTemplate || null),
+            canvasJson: null,
+        };
+    }
+
+    function persistAiSessionSnapshot(snapshot) {
+        if (!snapshot || window.__creativeHonourEditorRestoringAiState) return;
+
+        try {
+            const storageSnapshot = prepareAiSessionSnapshotForStorage(snapshot);
+            if (!storageSnapshot) return;
+
+            window.localStorage.setItem(
+                AI_SESSION_STORAGE_KEY,
+                JSON.stringify(storageSnapshot),
+            );
+        } catch (error) {
+            console.warn('Unable to persist AI session snapshot:', error);
+        }
+    }
+
+    async function restorePersistedAiSessionSnapshot() {
+        try {
+            const raw = window.localStorage.getItem(AI_SESSION_STORAGE_KEY);
+            if (!raw) return false;
+
+            const snapshot = JSON.parse(raw);
+            if (!snapshot || typeof snapshot !== 'object') return false;
+
+            if (!window.__creativeHonourEditorAiBridge?.restoreSessionSnapshot) {
+                return false;
+            }
+
+            return await window.__creativeHonourEditorAiBridge.restoreSessionSnapshot(snapshot);
+        } catch (error) {
+            console.warn('Unable to restore AI session snapshot:', error);
+            return false;
+        }
+    }
+
+    function persistAiPricingSnapshot() {
+        if (window.__creativeHonourEditorRestoringAiState) return;
+        try {
+            window.localStorage.setItem(
+                AI_PRICING_SNAPSHOT_STORAGE_KEY,
+                JSON.stringify({
+                    pricingState: cloneAiSessionData(honourBoardPricingState),
+                    activeTemplateId,
+                    aiMutationToken,
+                    timestamp: Date.now(),
+                }),
+            );
+        } catch (error) {
+            console.warn('Unable to persist AI pricing snapshot:', error);
+        }
+    }
+
+    function restorePersistedAiPricingSnapshot() {
+        try {
+            const raw = window.localStorage.getItem(AI_PRICING_SNAPSHOT_STORAGE_KEY);
+            if (!raw) return false;
+
+            const snapshot = JSON.parse(raw);
+            if (!snapshot || typeof snapshot !== 'object' || !snapshot.pricingState) {
+                return false;
+            }
+
+            const pricingState = snapshot.pricingState;
+            honourBoardPricingState.templateId = String(pricingState.templateId || '');
+            honourBoardPricingState.boardTypeKey = String(pricingState.boardTypeKey || '');
+            honourBoardPricingState.boardStyleKey = String(pricingState.boardStyleKey || '');
+            honourBoardPricingState.selectedFinishKey = String(pricingState.selectedFinishKey || pricingState.finishKey || '');
+            honourBoardPricingState.finishKey = String(pricingState.finishKey || '');
+            honourBoardPricingState.sizeKey = String(pricingState.sizeKey || '');
+            honourBoardPricingState.extras = pricingState.extras || {};
+            honourBoardPricingState.deliveryOptionId = String(pricingState.deliveryOptionId || '');
+            honourBoardPricingState.customerName = String(pricingState.customerName || '');
+            honourBoardPricingState.organizationName = String(pricingState.organizationName || '');
+            honourBoardPricingState.email = String(pricingState.email || '');
+            honourBoardPricingState.deliveryAddress = String(pricingState.deliveryAddress || '');
+
+            setupHonourBoardPricingPanel({ preserveCurrentSizeKey: true });
+            syncPricingSummaryUI();
+            if (isNonHonourProductEditor()) {
+                const nonHonourSize = getNonHonourPayloadDimensions();
+                if (nonHonourSize) {
+                    syncNonHonourCanvasPipeline({
+                        ...nonHonourSize,
+                        payloadWidth: nonHonourSize.width,
+                        payloadHeight: nonHonourSize.height,
+                        render: false,
+                    });
+                    applyCanvasZoom({ preserveCenter: false });
+                }
+                return true;
+            }
+            applySelectedBoardSize({ fitViewport: true });
+            applyBoardFinishAppearance();
+            syncEditorDrivenOptionalExtras();
+            saveState();
+            return true;
+        } catch (error) {
+            console.warn('Unable to restore AI pricing snapshot:', error);
+            return false;
+        }
+    }
+
+    function persistAiActionLog(actions, aiContext = null) {
+        if (!Array.isArray(actions) || !actions.length || window.__creativeHonourEditorRestoringAiState) return;
+
+        try {
+            let existing = null;
+            try {
+                existing = JSON.parse(window.localStorage.getItem(AI_ACTION_LOG_STORAGE_KEY) || 'null');
+            } catch {
+                existing = null;
+            }
+
+            const batches = Array.isArray(existing?.batches)
+                ? existing.batches.filter((batch) => batch && Array.isArray(batch.actions) && batch.actions.length)
+                : Array.isArray(existing?.actions)
+                    ? [{
+                        actions: existing.actions,
+                        operationMode: String(existing.operationMode || '').trim(),
+                        prompt: String(existing.prompt || ''),
+                        timestamp: Number(existing.timestamp || Date.now()),
+                    }]
+                    : [];
+
+            batches.push({
+                actions,
+                operationMode: String(aiContext?.operationMode || '').trim(),
+                prompt: String(aiContext?.prompt || ''),
+                aiMutationToken: Number(aiMutationToken || 0) || 0,
+                timestamp: Date.now(),
+            });
+
+            window.localStorage.setItem(
+                AI_ACTION_LOG_STORAGE_KEY,
+                JSON.stringify({
+                    batches: batches.slice(-20),
+                    timestamp: Date.now(),
+                }),
+            );
+        } catch (error) {
+            console.warn('Unable to persist AI action log:', error);
+        }
+    }
+
+    async function restorePersistedAiActionLog() {
+        try {
+            const raw = window.localStorage.getItem(AI_ACTION_LOG_STORAGE_KEY);
+            if (!raw) return false;
+
+            const payload = JSON.parse(raw);
+            const batches = Array.isArray(payload?.batches)
+                ? payload.batches
+                : Array.isArray(payload?.actions)
+                    ? [payload]
+                    : [];
+
+            if (!batches.length) {
+                return false;
+            }
+
+            const bridge = window.__creativeHonourEditorAiBridge;
+            if (!bridge?.applyActions) return false;
+
+            const restoredSnapshot = bridge.getSessionSnapshot?.();
+            const restoredToken = Number(restoredSnapshot?.aiMutationToken || 0) || 0;
+            const pendingBatches = batches.filter((batch) => {
+                const batchToken = Number(batch?.aiMutationToken || 0) || 0;
+                return batchToken > restoredToken || batchToken === 0;
+            });
+
+            if (!pendingBatches.length) {
+                return true;
+            }
+
+            const previousRestoreFlag = Boolean(window.__creativeHonourEditorRestoringAiState);
+            window.__creativeHonourEditorRestoringAiState = true;
+
+            try {
+                for (let i = 0; i < 50; i += 1) {
+                    const snapshot = bridge.getSnapshot?.();
+                    if ((snapshot?.object_index_summary?.total_objects ?? 0) > 0) {
+                        break;
+                    }
+                    // Wait for the initial canvas load to finish before replaying AI batches.
+                    // eslint-disable-next-line no-await-in-loop
+                    await new Promise((resolve) => window.setTimeout(resolve, 100));
+                }
+
+                let totalApplied = 0;
+                for (const batch of pendingBatches) {
+                    const previousContext = window.__creativeHonourEditorAiContext || null;
+                    window.__creativeHonourEditorAiContext = {
+                        operationMode: String(batch.operationMode || '').trim(),
+                        prompt: String(batch.prompt || ''),
+                    };
+
+                    try {
+                        const result = await bridge.applyActions(batch.actions);
+                        totalApplied += Number(result?.appliedCount || 0);
+                    } finally {
+                        window.__creativeHonourEditorAiContext = previousContext;
+                    }
+                }
+
+                return totalApplied > 0;
+            } finally {
+                window.__creativeHonourEditorRestoringAiState = previousRestoreFlag;
+            }
+        } catch (error) {
+            console.warn('Unable to restore AI action log:', error);
+            return false;
         }
     }
 
@@ -15931,7 +18546,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 return false;
             }
 
-            const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+            const raw = window.localStorage.getItem('creativeHonourEditorHistory:v1');
             if (!raw) return false;
 
             const payload = JSON.parse(raw);
@@ -15966,43 +18581,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
 
-    function hasPersistedStateForCurrentRoute() {
-        try {
-            if (!canvas) {
-                return false;
-            }
-
-            if (isFreshTemplateCreateRoute()) {
-                return false;
-            }
-
-            const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-            if (!raw) {
-                return false;
-            }
-
-            const payload = JSON.parse(raw);
-            if (!payload || !Array.isArray(payload.history) || !payload.history.length) {
-                return false;
-            }
-
-            const persistedRouteContext = payload.routeContext || null;
-            if (!persistedRouteContext) {
-                return false;
-            }
-
-            return routeContextsMatch(getEditorRouteContext(), persistedRouteContext);
-        } catch (error) {
-            console.warn('Unable to inspect persisted editor history:', error);
-            return false;
-        }
-    }
-
     function restoreState(index) {
         if (!canvas || index < 0 || index >= history.length) return;
         isRestoring = true;
         historyIndex = index;
-        canvas.loadFromJSON(history[index], () => {
+        canvas.loadFromJSON(sanitizeCanvasJsonBeforeLoad(history[index]), () => {
             ensureTemplateTextLineBaselines(canvas);
             rehydrateAdvancedFills(canvas);
             canvas.renderAll();
@@ -16011,237 +18594,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             syncCanvasBackgroundField();
             syncEditorDrivenOptionalExtras();
         });
-    }
-
-    function prepareAiSessionSnapshotForStorage(snapshot) {
-        if (!snapshot || typeof snapshot !== 'object') return null;
-
-        const fullSnapshot = {
-            ...snapshot,
-            snapshot_kind: 'full',
-        };
-
-        try {
-            const fullJson = JSON.stringify(fullSnapshot);
-            if (fullJson.length <= 1_500_000) {
-                return fullSnapshot;
-            }
-        } catch (_error) {
-            // fall through to the compact representation
-        }
-
-        return {
-            snapshot_kind: 'action_log_only',
-            activeTemplateId: snapshot.activeTemplateId || null,
-            aiMutationToken: Number(snapshot.aiMutationToken || 0) || 0,
-            pricingState: cloneAiSessionData(snapshot.pricingState || null),
-            currentPublishedSlide: cloneAiSessionData(snapshot.currentPublishedSlide || null),
-            currentPublishedTemplate: cloneAiSessionData(snapshot.currentPublishedTemplate || null),
-            canvasJson: null,
-        };
-    }
-
-    function persistAiSessionSnapshot(snapshot) {
-        if (!snapshot || window.__creativeHonourEditorRestoringAiState) return;
-
-        try {
-            const storageSnapshot = prepareAiSessionSnapshotForStorage(snapshot);
-            if (!storageSnapshot) return;
-
-            if (!storageSnapshot.routeContext) {
-                storageSnapshot.routeContext = getPersistedEditorContext();
-            }
-
-            window.localStorage.setItem(
-                AI_SESSION_STORAGE_KEY,
-                JSON.stringify(storageSnapshot),
-            );
-        } catch (error) {
-            console.warn('Unable to persist AI session snapshot:', error);
-        }
-    }
-
-    async function restorePersistedAiSessionSnapshot() {
-        try {
-            if (isFreshTemplateCreateRoute()) {
-                return false;
-            }
-
-            const raw = window.localStorage.getItem(AI_SESSION_STORAGE_KEY);
-            if (!raw) return false;
-
-            const snapshot = JSON.parse(raw);
-            if (!snapshot || typeof snapshot !== 'object') return false;
-
-            const persistedRouteContext = snapshot.routeContext || null;
-            if (!persistedRouteContext) return false;
-
-            const currentRouteContext = getEditorRouteContext();
-            if (!routeContextsMatch(currentRouteContext, persistedRouteContext)) {
-                return false;
-            }
-
-            if (!window.__creativeHonourEditorAiBridge?.restoreSessionSnapshot) {
-                return false;
-            }
-
-            const restoredSnapshot = { ...snapshot };
-            delete restoredSnapshot.routeContext;
-
-            return await window.__creativeHonourEditorAiBridge.restoreSessionSnapshot(restoredSnapshot);
-        } catch (error) {
-            console.warn('Unable to restore AI session snapshot:', error);
-            return false;
-        }
-    }
-
-    function persistAiPricingSnapshot() {
-        if (window.__creativeHonourEditorRestoringAiState) return;
-        try {
-            window.localStorage.setItem(
-                AI_PRICING_SNAPSHOT_STORAGE_KEY,
-                JSON.stringify({
-                    pricingState: cloneAiSessionData(honourBoardPricingState),
-                    activeTemplateId,
-                    aiMutationToken,
-                    routeContext: getPersistedEditorContext(),
-                    timestamp: Date.now(),
-                }),
-            );
-        } catch (error) {
-            console.warn('Unable to persist AI pricing snapshot:', error);
-        }
-    }
-
-    function restorePersistedAiPricingSnapshot() {
-        try {
-            const raw = window.localStorage.getItem(AI_PRICING_SNAPSHOT_STORAGE_KEY);
-            if (!raw) return false;
-
-            const snapshot = JSON.parse(raw);
-            if (!snapshot || typeof snapshot !== 'object' || !snapshot.pricingState) {
-                return false;
-            }
-
-            const persistedRouteContext = snapshot.routeContext || null;
-            if (!persistedRouteContext) {
-                return false;
-            }
-
-            const currentRouteContext = getEditorRouteContext();
-            if (!routeContextsMatch(currentRouteContext, persistedRouteContext)) {
-                return false;
-            }
-
-            const pricingState = snapshot.pricingState;
-            honourBoardPricingState.templateId = String(pricingState.templateId || '');
-            honourBoardPricingState.boardTypeKey = String(pricingState.boardTypeKey || '');
-            honourBoardPricingState.boardStyleKey = String(pricingState.boardStyleKey || '');
-            honourBoardPricingState.selectedFinishKey = String(pricingState.selectedFinishKey || pricingState.finishKey || '');
-            honourBoardPricingState.finishKey = String(pricingState.finishKey || '');
-            honourBoardPricingState.sizeKey = String(pricingState.sizeKey || '');
-            honourBoardPricingState.extras = pricingState.extras || {};
-            honourBoardPricingState.deliveryOptionId = String(pricingState.deliveryOptionId || '');
-            honourBoardPricingState.customerName = String(pricingState.customerName || '');
-            honourBoardPricingState.organizationName = String(pricingState.organizationName || '');
-            honourBoardPricingState.email = String(pricingState.email || '');
-            honourBoardPricingState.deliveryAddress = String(pricingState.deliveryAddress || '');
-
-            setupHonourBoardPricingPanel({ preserveCurrentSizeKey: true });
-            syncPricingSummaryUI();
-            applySelectedBoardSize({ fitViewport: true });
-            applyBoardFinishAppearance();
-            syncEditorDrivenOptionalExtras();
-            saveState();
-            return true;
-        } catch (error) {
-            console.warn('Unable to restore AI pricing snapshot:', error);
-            return false;
-        }
-    }
-
-    function persistAiActionLog(actions, aiContext = null) {
-        if (!Array.isArray(actions) || !actions.length || window.__creativeHonourEditorRestoringAiState) return;
-
-        try {
-            window.localStorage.setItem(
-                AI_ACTION_LOG_STORAGE_KEY,
-                JSON.stringify({
-                    actions,
-                    operationMode: String(aiContext?.operationMode || '').trim(),
-                    prompt: String(aiContext?.prompt || ''),
-                    routeContext: getPersistedEditorContext(),
-                    timestamp: Date.now(),
-                }),
-            );
-        } catch (error) {
-            console.warn('Unable to persist AI action log:', error);
-        }
-    }
-
-    async function restorePersistedAiActionLog() {
-        try {
-            const raw = window.localStorage.getItem(AI_ACTION_LOG_STORAGE_KEY);
-            if (!raw) return false;
-
-            const payload = JSON.parse(raw);
-            if (!payload || !Array.isArray(payload.actions) || !payload.actions.length) {
-                return false;
-            }
-
-            const persistedRouteContext = payload.routeContext || null;
-            if (!persistedRouteContext) {
-                return false;
-            }
-
-            const currentRouteContext = getEditorRouteContext();
-            if (!routeContextsMatch(currentRouteContext, persistedRouteContext)) {
-                return false;
-            }
-
-            const bridge = window.__creativeHonourEditorAiBridge;
-            if (!bridge?.applyActions) return false;
-
-            // The session snapshot is the source of truth for restored editor state.
-            // When it is already present, replaying the same persisted AI actions is
-            // redundant and can surface harmless no-op warnings for text updates.
-            const restoredSnapshot = bridge.getSessionSnapshot?.();
-            if ((restoredSnapshot?.object_index_summary?.total_objects ?? 0) > 0) {
-                return true;
-            }
-
-            const previousRestoreFlag = Boolean(window.__creativeHonourEditorRestoringAiState);
-            window.__creativeHonourEditorRestoringAiState = true;
-
-            try {
-                for (let i = 0; i < 50; i += 1) {
-                    const snapshot = bridge.getSnapshot?.();
-                    if ((snapshot?.object_index_summary?.total_objects ?? 0) > 0) {
-                        break;
-                    }
-                    // Wait for the initial canvas load to finish before replaying the AI batch.
-                    // eslint-disable-next-line no-await-in-loop
-                    await new Promise((resolve) => window.setTimeout(resolve, 100));
-                }
-
-                const previousContext = window.__creativeHonourEditorAiContext || null;
-                window.__creativeHonourEditorAiContext = {
-                    operationMode: String(payload.operationMode || '').trim(),
-                    prompt: String(payload.prompt || ''),
-                };
-
-                try {
-                    return await bridge.applyActions(payload.actions);
-                } finally {
-                    window.__creativeHonourEditorAiContext = previousContext;
-                }
-            } finally {
-                window.__creativeHonourEditorRestoringAiState = previousRestoreFlag;
-            }
-        } catch (error) {
-            console.warn('Unable to restore AI action log:', error);
-            return false;
-        }
     }
 
     function undo() {
@@ -16253,6 +18605,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function getCanvasBaseSize() {
+        if (Number.isFinite(designWidth) && Number.isFinite(designHeight)) {
+            return { width: designWidth, height: designHeight };
+        }
         if (canvas) {
             return { width: canvas.getWidth(), height: canvas.getHeight() };
         }
@@ -16271,6 +18626,342 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         };
     }
 
+    function readCanvasPayloadDimensions(payload) {
+        if (!payload || typeof payload !== 'object') return null;
+
+        const width = Number(payload.width || 0);
+        const height = Number(payload.height || 0);
+
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+            return null;
+        }
+
+        return {
+            width: Math.round(width),
+            height: Math.round(height),
+        };
+    }
+
+    function getNonHonourPayloadDimensions() {
+        const candidates = [
+            nonHonourPayloadWidth > 0 && nonHonourPayloadHeight > 0
+                ? { width: nonHonourPayloadWidth, height: nonHonourPayloadHeight }
+                : null,
+            readCanvasPayloadDimensions(currentPublishedTemplate?.template_payload),
+            readCanvasPayloadDimensions(activeProductTemplateEntry?.template_payload),
+            readCanvasPayloadDimensions(activeProductTemplateEntry?.templatePayload),
+            readCanvasPayloadDimensions(currentPublishedSlide?.slide_payload),
+            readCanvasPayloadDimensions(initialSlideTemplate?.template_payload),
+        ];
+
+        return candidates.find(Boolean) || null;
+    }
+
+    function setDesignCanvasSize(width, height) {
+        const nextWidth = Math.max(1, Math.round(Number(width || 0)));
+        const nextHeight = Math.max(1, Math.round(Number(height || 0)));
+
+        if (!Number.isFinite(nextWidth) || !Number.isFinite(nextHeight)) {
+            return;
+        }
+
+        designWidth = nextWidth;
+        designHeight = nextHeight;
+        designOrientation = nextWidth >= nextHeight ? 'landscape' : 'portrait';
+
+        if (holder) {
+            holder.dataset.designWidth = String(nextWidth);
+            holder.dataset.designHeight = String(nextHeight);
+            holder.dataset.designOrientation = designOrientation;
+        }
+    }
+
+    function syncProductFrameInputs() {
+        if (!isNonHonourProductEditor()) return;
+
+        const size = getCanvasBaseSize();
+        const frameWidthInput = document.getElementById('frameW');
+        const frameHeightInput = document.getElementById('frameH');
+
+        if (frameWidthInput) frameWidthInput.value = String(Math.round(size.width));
+        if (frameHeightInput) frameHeightInput.value = String(Math.round(size.height));
+    }
+
+    function getNonHonourElementRect(element) {
+        if (!element || typeof element.getBoundingClientRect !== 'function') {
+            return null;
+        }
+
+        const rect = element.getBoundingClientRect();
+        return {
+            left: Number(rect.left || 0),
+            top: Number(rect.top || 0),
+            width: Number(rect.width || 0),
+            height: Number(rect.height || 0),
+            right: Number(rect.right || 0),
+            bottom: Number(rect.bottom || 0),
+        };
+    }
+
+    function getNonHonourComputedSize(element) {
+        if (!element) return null;
+
+        const computed = window.getComputedStyle(element);
+        return {
+            width: computed.width,
+            height: computed.height,
+        };
+    }
+
+    function getNonHonourBackgroundDebugBounds() {
+        if (!canvas) return null;
+
+        const backgroundObject = getBoardBackgroundObjects().find(
+            (object) => object && object.visible !== false,
+        );
+        if (!backgroundObject || typeof backgroundObject.getBoundingRect !== 'function') {
+            return null;
+        }
+
+        const bounds = backgroundObject.getBoundingRect(true, true);
+        return {
+            left: Number(backgroundObject.left || 0),
+            top: Number(backgroundObject.top || 0),
+            width: Number(backgroundObject.width || 0),
+            height: Number(backgroundObject.height || 0),
+            scaleX: Number(backgroundObject.scaleX || 1),
+            scaleY: Number(backgroundObject.scaleY || 1),
+            transformedBounds: {
+                left: Number(bounds.left || 0),
+                top: Number(bounds.top || 0),
+                width: Number(bounds.width || 0),
+                height: Number(bounds.height || 0),
+                right: Number((bounds.left || 0) + (bounds.width || 0)),
+                bottom: Number((bounds.top || 0) + (bounds.height || 0)),
+            },
+        };
+    }
+
+    function describeNonHonourElementAtPoint(rect, ratioX, ratioY, upperCanvasEl, canvasContainer) {
+        if (!rect?.width || !rect?.height) return null;
+
+        const x = rect.left + rect.width * ratioX;
+        const y = rect.top + rect.height * ratioY;
+        const element = document.elementFromPoint(x, y);
+
+        return {
+            x,
+            y,
+            tagName: element?.tagName || null,
+            id: element?.id || null,
+            className: String(element?.className || ''),
+            isUpperCanvas: element === upperCanvasEl,
+            isFabricContainer: element === canvasContainer,
+        };
+    }
+
+    function updateNonHonourCanvasDebugState(categoryOverride = '') {
+        if (!isNonHonourProductEditor(categoryOverride) || !canvas || !holder) {
+            return null;
+        }
+
+        const lowerCanvasEl = canvas.lowerCanvasEl || null;
+        const upperCanvasEl = canvas.upperCanvasEl || null;
+        const canvasContainer = canvas.wrapperEl || null;
+        const stageFrame = document.getElementById('stageFrame');
+        const topRuler = document.getElementById('topRuler');
+        const leftRuler = document.getElementById('leftRuler');
+        const logicalSize = getCanvasBaseSize();
+        const payloadSize = getNonHonourPayloadDimensions();
+        const lowerRect = getNonHonourElementRect(lowerCanvasEl);
+        const upperRect = getNonHonourElementRect(upperCanvasEl);
+        const artboardRect = getNonHonourElementRect(holder);
+        const canvasContainerRect = getNonHonourElementRect(canvasContainer);
+        const stageRect = getNonHonourElementRect(stageFrame);
+        const topRulerRect = getNonHonourElementRect(topRuler);
+        const leftRulerRect = getNonHonourElementRect(leftRuler);
+        const displayScaleX =
+            Number(logicalSize.width || 0) > 0
+                ? Number(artboardRect?.width || 0) / Number(logicalSize.width)
+                : 1;
+        const displayScaleY =
+            Number(logicalSize.height || 0) > 0
+                ? Number(artboardRect?.height || 0) / Number(logicalSize.height)
+                : 1;
+        const elementAtCenter = describeNonHonourElementAtPoint(
+            artboardRect,
+            0.5,
+            0.5,
+            upperCanvasEl,
+            canvasContainer,
+        );
+        const elementAtRightCenter = describeNonHonourElementAtPoint(
+            artboardRect,
+            0.9,
+            0.5,
+            upperCanvasEl,
+            canvasContainer,
+        );
+        const elementAtBottomCenter = describeNonHonourElementAtPoint(
+            artboardRect,
+            0.5,
+            0.9,
+            upperCanvasEl,
+            canvasContainer,
+        );
+        const elementAtBottomRight = describeNonHonourElementAtPoint(
+            artboardRect,
+            0.9,
+            0.9,
+            upperCanvasEl,
+            canvasContainer,
+        );
+
+        window.__nonHonourCanvasDebug = {
+            templateType:
+                currentPublishedTemplate?.template_type ||
+                currentPublishedTemplate?.templateType ||
+                activeProductTemplateEntry?.template_type ||
+                activeProductTemplateEntry?.templateType ||
+                currentTemplateCategorySlug,
+            editorMode:
+                currentPublishedTemplate?.editor_mode ||
+                currentPublishedTemplate?.editorMode ||
+                activeProductTemplateEntry?.editor_mode ||
+                activeProductTemplateEntry?.editorMode ||
+                editorConfig.mode,
+            payloadWidth: Number(payloadSize?.width || 0),
+            payloadHeight: Number(payloadSize?.height || 0),
+            fabricLogicalWidth: Number(canvas.getWidth?.() || 0),
+            fabricLogicalHeight: Number(canvas.getHeight?.() || 0),
+            lowerCanvasBackingWidth: Number(lowerCanvasEl?.width || 0),
+            lowerCanvasBackingHeight: Number(lowerCanvasEl?.height || 0),
+            upperCanvasBackingWidth: Number(upperCanvasEl?.width || 0),
+            upperCanvasBackingHeight: Number(upperCanvasEl?.height || 0),
+            canvasContainerRect,
+            artboardRect,
+            stageRect,
+            rulerWidth: Number(topRulerRect?.width || 0),
+            rulerHeight: Number(leftRulerRect?.height || 0),
+            rulerOriginX: Number(artboardRect?.left || 0),
+            rulerOriginY: Number(artboardRect?.top || 0),
+            movementBoundaryWidth: Number(logicalSize.width || 0),
+            movementBoundaryHeight: Number(logicalSize.height || 0),
+            backgroundObjectBounds: getNonHonourBackgroundDebugBounds(),
+            elementAtCenter,
+            elementAtRightCenter,
+            elementAtBottomCenter,
+            elementAtBottomRight,
+            designWidth: Number(logicalSize.width || 0),
+            designHeight: Number(logicalSize.height || 0),
+            designAspectRatio:
+                Number(logicalSize.height || 0) > 0
+                    ? Number(logicalSize.width || 0) / Number(logicalSize.height)
+                    : 0,
+            fabricWidth: Number(canvas.getWidth?.() || 0),
+            fabricHeight: Number(canvas.getHeight?.() || 0),
+            fabricZoom: Number(canvas.getZoom?.() || 1),
+            viewportTransform: Array.isArray(canvas.viewportTransform)
+                ? canvas.viewportTransform.slice()
+                : null,
+            lowerCanvasRect: lowerRect,
+            upperCanvasRect: upperRect,
+            lowerCanvasBacking: {
+                width: Number(lowerCanvasEl?.width || 0),
+                height: Number(lowerCanvasEl?.height || 0),
+                computed: getNonHonourComputedSize(lowerCanvasEl),
+            },
+            upperCanvasBacking: {
+                width: Number(upperCanvasEl?.width || 0),
+                height: Number(upperCanvasEl?.height || 0),
+                computed: getNonHonourComputedSize(upperCanvasEl),
+            },
+            containerRect: canvasContainerRect,
+            containerComputed: getNonHonourComputedSize(canvasContainer),
+            backgroundBounds: getNonHonourBackgroundDebugBounds(),
+            movementBounds: {
+                left: 0,
+                top: 0,
+                width: Number(logicalSize.width || 0),
+                height: Number(logicalSize.height || 0),
+                coordinateSystem: 'logical-canvas',
+            },
+            displayScaleX,
+            displayScaleY,
+            ruler: {
+                topRect: topRulerRect,
+                leftRect: leftRulerRect,
+                origin: {
+                    left: Number(artboardRect?.left || 0),
+                    top: Number(artboardRect?.top || 0),
+                },
+                width: Number(artboardRect?.width || 0),
+                height: Number(artboardRect?.height || 0),
+            },
+        };
+
+        return window.__nonHonourCanvasDebug;
+    }
+
+    function syncNonHonourCanvasPipeline(options = {}) {
+        if (!isNonHonourProductEditor(options.categorySlug) || !canvas) return null;
+
+        const fallbackSize = getCanvasBaseSize();
+        const logicalWidth = Math.max(
+            1,
+            Math.round(
+                Number(options.width || fallbackSize.width || designWidth || 0),
+            ),
+        );
+        const logicalHeight = Math.max(
+            1,
+            Math.round(
+                Number(options.height || fallbackSize.height || designHeight || 0),
+            ),
+        );
+
+        setDesignCanvasSize(logicalWidth, logicalHeight);
+
+        const payloadWidth = Number(options.payloadWidth || 0);
+        const payloadHeight = Number(options.payloadHeight || 0);
+        if (payloadWidth > 0 && payloadHeight > 0) {
+            nonHonourPayloadWidth = Math.round(payloadWidth);
+            nonHonourPayloadHeight = Math.round(payloadHeight);
+        }
+
+        // Fabric can retain stale retina backing attributes after a JSON load
+        // even when its logical width/height already match the product frame.
+        // Re-apply both dimensions on every non-Honour pipeline pass so the
+        // lower and upper interaction layers share the complete artboard.
+        canvas.setDimensions({
+            width: logicalWidth,
+            height: logicalHeight,
+        });
+
+        canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
+        syncCanvasDisplaySize();
+
+        if (typeof canvas.calcOffset === 'function') {
+            canvas.calcOffset();
+        }
+        canvas.getObjects().forEach((object) => {
+            if (object && typeof object.setCoords === 'function') {
+                object.setCoords();
+            }
+        });
+
+        guideManager?.refresh?.();
+        if (options.render !== false) canvas.requestRenderAll();
+
+        syncProductFrameInputs();
+        return updateNonHonourCanvasDebugState(options.categorySlug);
+    }
+
+    function getZoomViewportTransform() {
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
+        return [zoom, 0, 0, zoom, 0, 0];
+    }
+
 
     function syncCanvasSizeInputs() {
         const size = getCanvasBaseSize();
@@ -16285,6 +18976,21 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const nextHeight = Math.max(240, Math.round(Number(height || 0)));
         if (!canvas || !Number.isFinite(nextWidth) || !Number.isFinite(nextHeight)) return;
 
+        if (isNonHonourProductEditor()) {
+            syncNonHonourCanvasPipeline({
+                width: nextWidth,
+                height: nextHeight,
+                payloadWidth: nextWidth,
+                payloadHeight: nextHeight,
+                render: false,
+            });
+            applyCanvasZoom({ preserveCenter });
+            syncCanvasSizeInputs();
+            showStatus(`Canvas resized to ${nextWidth} Ã— ${nextHeight}.`, 'info');
+            return;
+        }
+
+        setDesignCanvasSize(nextWidth, nextHeight);
         canvas.setWidth(nextWidth);
         canvas.setHeight(nextHeight);
 
@@ -16393,8 +19099,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function syncCanvasDisplaySize() {
         if (!holder) return;
         const { width: baseWidth, height: baseHeight } = getCanvasBaseSize();
-        const displayWidth = Math.max(1, Math.round(baseWidth * currentZoom));
-        const displayHeight = Math.max(1, Math.round(baseHeight * currentZoom));
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
+        const displayWidth = Math.max(1, Math.round(baseWidth * zoom));
+        const displayHeight = Math.max(1, Math.round(baseHeight * zoom));
 
         holder.style.transform = 'none';
         holder.style.width = displayWidth + 'px';
@@ -16432,53 +19139,38 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function applyCanvasZoom(options = {}) {
-        const preserveCenter = options.preserveCenter !== false;
-        let centerRatioX = 0.5;
-        let centerRatioY = 0.5;
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
 
-        if (preserveCenter && workspaceViewport) {
-            const oldSize = getWorkspaceContentSize();
-            if (oldSize.width > 0) {
-                centerRatioX =
-                    (workspaceViewport.scrollLeft +
-                        workspaceViewport.clientWidth / 2) /
-                    oldSize.width;
-            }
-            if (oldSize.height > 0) {
-                centerRatioY =
-                    (workspaceViewport.scrollTop +
-                        workspaceViewport.clientHeight / 2) /
-                    oldSize.height;
-            }
+        if (isNonHonourProductEditor()) {
+            syncNonHonourCanvasPipeline({ render: false });
+        } else if (canvas && typeof canvas.setViewportTransform === 'function') {
+            canvas.setViewportTransform(
+                getZoomViewportTransform(),
+            );
+        } else if (canvas && typeof canvas.setZoom === 'function') {
+            canvas.setZoom(zoom);
         }
 
         syncCanvasDisplaySize();
         zoomLabel.textContent = Math.round(currentZoom * 100) + '%';
-
-        if (workspaceViewport) {
-            const newSize = getWorkspaceContentSize();
-            const nextLeft =
-                centerRatioX * newSize.width -
-                workspaceViewport.clientWidth / 2;
-            const nextTop =
-                centerRatioY * newSize.height -
-                workspaceViewport.clientHeight / 2;
-            const maxLeft = Math.max(
-                0,
-                newSize.width - workspaceViewport.clientWidth,
-            );
-            const maxTop = Math.max(
-                0,
-                newSize.height - workspaceViewport.clientHeight,
-            );
-            workspaceViewport.scrollLeft = clamp(nextLeft, 0, maxLeft);
-            workspaceViewport.scrollTop = clamp(nextTop, 0, maxTop);
+        const zoomPresetSelect = document.getElementById('zoomPresetSelect');
+        if (zoomPresetSelect) {
+            const percentage = String(Math.round(currentZoom * 100));
+            zoomPresetSelect.value = Array.from(zoomPresetSelect.options).some(
+                (option) => option.value === percentage,
+            ) ? percentage : '';
         }
 
         if (canvas) canvas.requestRenderAll();
         if (guideManager) guideManager.refresh();
         syncCanvasSizeInputs();
         syncEditorWatermarkOverlay();
+        updateContextualSelectionToolbars(getActiveObject());
+        scheduleFloatingToolbarUpdate(getActiveObject());
+        if (isNonHonourProductEditor()) {
+            updateNonHonourCanvasDebugState();
+        }
+        updateUxDebugState('zoom');
     }
 
     function activateTab(name) {
@@ -16492,6 +19184,1469 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             .forEach((panel) =>
                 panel.classList.toggle('active', panel.id === 'panel-' + name),
             );
+    }
+
+    function getCurrentActiveTab() {
+        return (
+            document.querySelector('.tab.active')?.dataset?.tab ||
+            'design'
+        );
+    }
+
+    function isUserEditingSidebarField() {
+        const activeElement = document.activeElement;
+        if (!activeElement) return false;
+        const rightPanel = activeElement.closest?.('.right-panel');
+        if (!rightPanel) return false;
+        return isTextEntryElement(activeElement);
+    }
+
+    function isMultiSelection(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (selectedObjects.length > 1) return true;
+        return Boolean(
+            selection &&
+                selection.type === 'activeSelection' &&
+                typeof selection.getObjects === 'function' &&
+                selection.getObjects().filter(Boolean).length > 1,
+        );
+    }
+
+    function isTextSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return isEditableTextObject(selection);
+    }
+
+    function isImageSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return String(selection.type || '') === 'image';
+    }
+
+    function isShapeSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return Boolean(
+            isModularShapeObject(selection) ||
+                isFillableObject(selection) ||
+                ['line'].includes(String(selection.type || '')),
+        );
+    }
+
+    function getRecommendedPanelForSelection(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length) return 'design';
+        if (selectedObjects.length > 1 || isMultiSelection(selection)) {
+            return 'design';
+        }
+        if (isTextSelection(selection)) return 'text';
+        if (isImageSelection(selection)) return 'image';
+        if (isShapeSelection(selection)) return 'shape';
+        return 'design';
+    }
+
+    function setSelectionEmptyStateVisible(visible) {
+        const emptyState = document.getElementById('selectionEmptyState');
+        if (!emptyState) return;
+        emptyState.hidden = !visible;
+    }
+
+    function setPanelContextHint(panelName, text) {
+        const hintMap = {
+            design: 'panelDesignHint',
+            text: 'panelTextHint',
+            image: 'panelImageHint',
+            shape: 'panelShapeHint',
+            guides: 'panelGuidesHint',
+        };
+        const hint = document.getElementById(hintMap[panelName]);
+        if (!hint) return;
+        hint.textContent = text || '';
+        hint.hidden = !text;
+    }
+
+    function focusSidebarControl(controlId) {
+        const control = document.getElementById(controlId);
+        if (!control) return false;
+        if (typeof control.focus === 'function') {
+            control.focus({ preventScroll: true });
+        }
+        if (typeof control.scrollIntoView === 'function') {
+            control.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return true;
+    }
+
+    function activateContextualPanel(reason = '') {
+        const selection = getActiveObject();
+        const selectedObjects = getSelectedCanvasObjects();
+        const isEmpty = !selectedObjects.length;
+        const panelName = getRecommendedPanelForSelection(selection);
+        const isEditingSelection = Boolean(selection && selection.isEditing);
+        const normalizedReason = reason || (isEmpty ? 'no-selection' : 'selection-change');
+
+        lastContextSwitchReason = normalizedReason;
+        setSelectionEmptyStateVisible(isEmpty);
+        setPanelContextHint(
+            'design',
+            isEmpty
+                ? 'Canvas / Background controls appear here when nothing is selected.'
+                : selectedObjects.length > 1
+                    ? 'Multiple items selected. Use alignment, position, duplicate, or delete.'
+                    : 'Canvas / Background controls stay here for workspace-wide adjustments.',
+        );
+        setPanelContextHint(
+            'text',
+            isTextSelection(selection)
+                ? 'Editing text. Use these controls to change font, size, color, and alignment.'
+                : 'Select a text object to edit font, color, spacing, and alignment.',
+        );
+        setPanelContextHint(
+            'image',
+            isImageSelection(selection)
+                ? 'Editing image. Replace, crop, resize, or adjust image filters here.'
+                : 'Select an image to replace it, crop it, or tune filters.',
+        );
+        setPanelContextHint(
+            'shape',
+            isShapeSelection(selection)
+                ? 'Editing shape. Change fill, border, radius, and position here.'
+                : 'Select a shape or line to adjust fill, stroke, radius, and size.',
+        );
+        setPanelContextHint(
+            'guides',
+            'Drag from the rulers to create guides. Use guides to align text, images, and shapes.',
+        );
+        updateContextualSelectionToolbars(selection);
+
+        if (
+            isEditingSelection ||
+            isUserEditingSidebarField() ||
+            (reason && reason.includes('manual-tab'))
+        ) {
+            renderEditingAssistant();
+            updateUxDebugState();
+            return panelName;
+        }
+
+        if (panelName && getCurrentActiveTab() !== panelName) {
+            activateTab(panelName);
+        }
+
+        renderEditingAssistant();
+        updateUxDebugState();
+        return panelName;
+    }
+
+    function getSelectionModeKey(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length) return 'canvas';
+        if (selectedObjects.length > 1 || isMultiSelection(selection)) {
+            return 'multi';
+        }
+        if (isTextSelection(selection)) return 'text';
+        if (isImageSelection(selection)) return 'image';
+        if (isShapeSelection(selection)) return 'shape';
+        if (selection?.type === 'guide') return 'guide';
+        return 'canvas';
+    }
+
+    function getSelectionModeLabel(selection = getActiveObject()) {
+        const key = getSelectionModeKey(selection);
+        return {
+            canvas: 'Canvas',
+            text: 'Text selected',
+            image: 'Image selected',
+            shape: 'Shape selected',
+            multi: 'Multiple items selected',
+            guide: 'Guide selected',
+        }[key];
+    }
+
+    function getSelectedObjectName(selection = getActiveObject()) {
+        const object = selection || getActiveObject();
+        if (!object) return '';
+        if (isMultiSelection(object)) return 'Multiple items';
+        return String(
+            object.name ||
+                object.editorRole ||
+                object.semanticType ||
+                object.type ||
+                '',
+        )
+            .replace(/[-_]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+
+    function getSidebarCollapsedState() {
+        return {
+            left: leftSidebarCollapsed,
+            right: rightSidebarCollapsed,
+        };
+    }
+
+    function loadSidebarLayoutState() {
+        try {
+            const raw = window.localStorage.getItem(sidebarLayoutStorageKey);
+            if (!raw) {
+                if (isResponsiveDrawerLayout()) {
+                    leftSidebarCollapsed = true;
+                    rightSidebarCollapsed = true;
+                }
+                return;
+            }
+            const parsed = JSON.parse(raw);
+            leftSidebarCollapsed = Boolean(parsed?.left);
+            rightSidebarCollapsed = Boolean(parsed?.right);
+        } catch {
+            leftSidebarCollapsed = isResponsiveDrawerLayout();
+            rightSidebarCollapsed = isResponsiveDrawerLayout();
+        }
+    }
+
+    function isResponsiveDrawerLayout() {
+        return window.matchMedia?.('(max-width: 1100px)').matches || false;
+    }
+
+    function persistSidebarLayoutState() {
+        try {
+            window.localStorage.setItem(
+                sidebarLayoutStorageKey,
+                JSON.stringify(getSidebarCollapsedState()),
+            );
+        } catch {
+            // ignore
+        }
+    }
+
+    function syncSidebarToggleButtons() {
+        const leftButton = document.getElementById('toggleLeftSidebar');
+        const rightButton = document.getElementById('toggleRightSidebar');
+        const leftRestoreButton = document.getElementById('restoreLeftSidebar');
+        const rightRestoreButton = document.getElementById('restoreRightSidebar');
+        const leftPanel = document.querySelector('.left-panel');
+        const rightPanel = document.querySelector('.right-panel');
+        const appRoot = document.querySelector('.app');
+
+        if (leftPanel) {
+            leftPanel.classList.toggle('is-collapsed', leftSidebarCollapsed);
+        }
+        if (rightPanel) {
+            rightPanel.classList.toggle('is-collapsed', rightSidebarCollapsed);
+        }
+        if (appRoot) {
+            appRoot.classList.toggle('left-sidebar-collapsed', leftSidebarCollapsed);
+            appRoot.classList.toggle('right-sidebar-collapsed', rightSidebarCollapsed);
+        }
+
+        if (leftButton) {
+            leftButton.title = leftSidebarCollapsed
+                ? 'Expand left sidebar'
+                : 'Collapse left sidebar';
+            leftButton.setAttribute(
+                'aria-label',
+                leftSidebarCollapsed
+                    ? 'Expand left sidebar'
+                    : 'Collapse left sidebar',
+            );
+        }
+        if (rightButton) {
+            rightButton.title = rightSidebarCollapsed
+                ? 'Expand right sidebar'
+                : 'Collapse right sidebar';
+            rightButton.setAttribute(
+                'aria-label',
+                rightSidebarCollapsed
+                    ? 'Expand right sidebar'
+                    : 'Collapse right sidebar',
+            );
+        }
+        if (leftRestoreButton) {
+            leftRestoreButton.hidden = !leftSidebarCollapsed;
+            leftRestoreButton.setAttribute(
+                'aria-expanded',
+                String(!leftSidebarCollapsed),
+            );
+        }
+        if (rightRestoreButton) {
+            rightRestoreButton.hidden = !rightSidebarCollapsed;
+            rightRestoreButton.setAttribute(
+                'aria-expanded',
+                String(!rightSidebarCollapsed),
+            );
+        }
+        toolbarState.contextualToolbarVisible = false;
+    }
+
+    function applySidebarLayoutState({ persist = true } = {}) {
+        syncSidebarToggleButtons();
+        if (persist) {
+            persistSidebarLayoutState();
+        }
+        window.requestAnimationFrame(() => {
+            canvas?.calcOffset?.();
+            guideManager?.refresh?.();
+            scheduleFloatingToolbarUpdate(getActiveObject());
+        });
+        updateUxDebugState();
+    }
+
+    function setSidebarCollapsed(side, collapsed) {
+        if (side === 'left') {
+            leftSidebarCollapsed = Boolean(collapsed);
+        } else if (side === 'right') {
+            rightSidebarCollapsed = Boolean(collapsed);
+        }
+        applySidebarLayoutState();
+    }
+
+    function toggleSidebar(side) {
+        if (side === 'left') {
+            setSidebarCollapsed('left', !leftSidebarCollapsed);
+            setLastToolbarAction(
+                leftSidebarCollapsed ? 'expand-left-sidebar' : 'collapse-left-sidebar',
+            );
+        } else if (side === 'right') {
+            setSidebarCollapsed('right', !rightSidebarCollapsed);
+            setLastToolbarAction(
+                rightSidebarCollapsed
+                    ? 'expand-right-sidebar'
+                    : 'collapse-right-sidebar',
+            );
+        }
+    }
+
+    function setLastToolbarAction(action) {
+        toolbarState.lastToolbarAction = action || '';
+        updateUxDebugState();
+    }
+
+    function getToolbarFieldValue(field) {
+        return document.getElementById(field)?.value;
+    }
+
+    function getToolbarFieldOptions(field) {
+        switch (field) {
+            case 'fontFamily':
+                return ['Inter', 'Arial', 'Helvetica', 'Georgia', 'Verdana', 'Times New Roman'];
+            case 'fontWeight':
+                return ['400', '500', '600', '700'];
+            default:
+                return [];
+        }
+    }
+
+    function getSelectionToolbarMode(selection = getActiveObject()) {
+        const mode = getSelectionModeKey(selection);
+        return {
+            canvas: 'canvas',
+            text: 'text',
+            image: 'image',
+            shape: 'shape',
+            multi: 'multi',
+            guide: 'guide',
+        }[mode] || 'canvas';
+    }
+
+    function getToolbarIconClass(action) {
+        return {
+            'add-text': 'fa-solid fa-font',
+            'upload-image': 'fa-regular fa-image',
+            'replace-image': 'fa-solid fa-arrow-up-from-bracket',
+            'add-shape': 'fa-regular fa-square',
+            background: 'fa-solid fa-fill-drip',
+            guides: 'fa-solid fa-ruler-combined',
+            templates: 'fa-regular fa-clone',
+            'edit-text': 'fa-solid fa-pen',
+            'text-color': 'fa-solid fa-palette',
+            'fill-color': 'fa-solid fa-fill-drip',
+            'stroke-color': 'fa-regular fa-circle',
+            duplicate: 'fa-regular fa-copy',
+            delete: 'fa-regular fa-trash-can',
+            more: 'fa-solid fa-ellipsis',
+            crop: 'fa-solid fa-crop-simple',
+            'align-menu': 'fa-solid fa-align-center',
+            'align-left': 'fa-solid fa-align-left',
+            'align-center': 'fa-solid fa-align-center',
+            'align-right': 'fa-solid fa-align-right',
+            'align-top': 'fa-solid fa-grip-lines',
+            'center-horizontal': 'fa-solid fa-arrows-left-right',
+            'center-vertical': 'fa-solid fa-arrows-up-down',
+            'bring-front': 'fa-solid fa-up-long',
+            'send-back': 'fa-solid fa-down-long',
+            position: 'fa-solid fa-up-down-left-right',
+            animation: 'fa-solid fa-wand-magic-sparkles',
+            assistant: 'fa-solid fa-sparkles',
+            filters: 'fa-solid fa-sliders',
+            opacity: 'fa-solid fa-circle-half-stroke',
+            radius: 'fa-solid fa-border-top-left',
+            'stroke-width': 'fa-solid fa-minus',
+            'font-controls': 'fa-solid fa-text-height',
+        }[action] || 'fa-solid fa-circle';
+    }
+
+    function getToolbarActionLabel(action) {
+        return {
+            'add-text': 'Add Text',
+            'upload-image': 'Upload Image',
+            'replace-image': 'Replace Image',
+            'add-shape': 'Add Shape',
+            background: 'Background',
+            guides: 'Guides',
+            templates: 'Templates',
+            'edit-text': 'Edit Text',
+            'text-color': 'Text Color',
+            'fill-color': 'Fill Color',
+            'stroke-color': 'Border Color',
+            duplicate: 'Duplicate',
+            delete: 'Delete',
+            more: 'More',
+            crop: 'Crop',
+            'align-menu': 'Align',
+            position: 'Size and Position',
+            animation: 'Animate',
+            assistant: 'Ask AI Assistant',
+            filters: 'Filters and Adjustments',
+            opacity: 'Opacity',
+            radius: 'Radius',
+            'stroke-width': 'Stroke Width',
+            'font-controls': 'Font Controls',
+        }[action] || toTitleCase(action);
+    }
+
+    function getToolbarMenuActions(selection = getActiveObject(), menuMode = 'floating') {
+        const mode = getSelectionToolbarMode(selection);
+        const actions = [];
+        const push = (label, action, visible = true) => {
+            if (visible) actions.push({ label, action, icon: getToolbarIconClass(action) });
+        };
+
+        if (mode === 'canvas' || menuMode === 'contextual') {
+            push('Templates', 'templates');
+            push('Guides', 'guides');
+            return actions;
+        }
+
+        if (mode === 'text') {
+            push('Size & Position', 'position');
+            push('Font Controls', 'font-controls');
+            push('Align', 'align-menu');
+        }
+
+        if (mode === 'image') {
+            push('Filters / Adjust', 'filters');
+            push('Opacity', 'opacity');
+            push('Position', 'position');
+        }
+
+        if (mode === 'shape') {
+            push('Radius', 'radius');
+            push('Stroke Width', 'stroke-width');
+            push('Position', 'position');
+        }
+
+        if (mode === 'multi') {
+            push('Align Left', 'align-left');
+            push('Align Center', 'align-center');
+            push('Align Right', 'align-right');
+            push('Bring Front', 'bring-front');
+            push('Send Back', 'send-back');
+            push('Size & Position', 'position');
+        }
+
+        push('Animate', 'animation', mode !== 'guide');
+        push(
+            'Ask AI Assistant',
+            'assistant',
+            Boolean(document.getElementById('editingAssistantCard')),
+        );
+
+        return actions;
+    }
+
+    function getContextualToolbarConfig(selection = getActiveObject()) {
+        const mode = getSelectionToolbarMode(selection);
+
+        if (mode !== 'canvas') {
+            return {
+                mode,
+                badge: '',
+                controls: [],
+                more: [],
+            };
+        }
+
+        return {
+            mode: 'canvas',
+            badge: 'Canvas',
+            controls: [
+                { kind: 'button', label: 'Add Text', shortLabel: 'Text', action: 'add-text' },
+                { kind: 'button', label: 'Upload Image', shortLabel: 'Image', action: 'upload-image' },
+                { kind: 'button', label: 'Add Shape', shortLabel: 'Shape', action: 'add-shape' },
+                { kind: 'button', label: 'Background', shortLabel: 'Background', action: 'background' },
+                { kind: 'button', label: 'Guides', shortLabel: 'Guides', action: 'guides' },
+                { kind: 'button', label: 'Templates', shortLabel: 'Templates', action: 'templates' },
+            ],
+            more: getToolbarMenuActions(selection, 'contextual'),
+        };
+    }
+
+    function renderToolbarControl(control) {
+        if (!control) return '';
+
+        if (control.kind === 'select') {
+            return `
+                <label class="contextual-toolbar-field">
+                    <span>${control.label}</span>
+                    <select data-toolbar-field="${control.field}" aria-label="${control.label}">
+                        ${control.options
+                            .map(
+                                (option) =>
+                                    `<option value="${option}" ${String(option) === String(control.value) ? 'selected' : ''}>${option}</option>`,
+                            )
+                            .join('')}
+                    </select>
+                </label>
+            `;
+        }
+
+        if (control.kind === 'input') {
+            return `
+                <label class="contextual-toolbar-field">
+                    <span>${control.label}</span>
+                    <input data-toolbar-field="${control.field}" type="${control.type || 'text'}" value="${control.value ?? ''}" aria-label="${control.label}">
+                </label>
+            `;
+        }
+
+        return `
+            <button
+                type="button"
+                class="contextual-toolbar-button"
+                data-toolbar-action="${control.action}"
+                title="${control.label}"
+                aria-label="${control.label}"
+            ><i class="${getToolbarIconClass(control.action)}" aria-hidden="true"></i><span>${control.shortLabel || control.label}</span></button>
+        `;
+    }
+
+    function renderToolbarMenuAction(action) {
+        return `
+            <button
+                type="button"
+                class="contextual-toolbar-menu-item"
+                data-toolbar-action="${action.action}"
+                title="${action.label}"
+                aria-label="${action.label}"
+            ><i class="${action.icon || getToolbarIconClass(action.action)}" aria-hidden="true"></i><span>${action.label}</span></button>
+        `;
+    }
+
+    function renderContextualToolbar(selection = getActiveObject()) {
+        if (!ENABLE_CONTEXTUAL_TOOLBAR) {
+            toolbarState.contextualToolbarVisible = false;
+            return;
+        }
+    }
+
+    function hideContextualToolbarMenu() {
+        const menu = document.getElementById('contextualToolbarMenu');
+        const floatingMenu = document.getElementById('floatingObjectToolbarMenu');
+        if (menu) {
+            menu.hidden = true;
+        }
+        if (floatingMenu) {
+            floatingMenu.hidden = true;
+        }
+        activeToolbarMenu = null;
+    }
+
+    function toggleContextualToolbarMenu() {
+        if (!ENABLE_CONTEXTUAL_TOOLBAR) return;
+        const menu = document.getElementById('contextualToolbarMenu');
+        if (!menu) return;
+        const willShow = menu.hidden;
+        menu.hidden = !willShow;
+        activeToolbarMenu = willShow ? 'contextual' : null;
+    }
+
+    function toggleFloatingToolbarMenu() {
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        if (!menu || !toolbar) return;
+
+        const willShow = menu.hidden;
+        menu.hidden = !willShow;
+        activeToolbarMenu = willShow ? 'floating' : null;
+
+        if (!willShow) return;
+
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        const left = Math.max(
+            12,
+            Math.min(toolbarRect.right - menuRect.width, viewportWidth - menuRect.width - 12),
+        );
+        const top = Math.max(
+            12,
+            Math.min(toolbarRect.bottom + 8, viewportHeight - menuRect.height - 12),
+        );
+
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+    }
+
+    function ensureFloatingToolbarPortal() {
+        if (floatingToolbarPortalReady) return;
+        if (!document.body) return;
+
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        if (!toolbar || !menu) return;
+
+        if (toolbar.parentElement !== document.body) {
+            document.body.appendChild(toolbar);
+        }
+        if (menu.parentElement !== document.body) {
+            document.body.appendChild(menu);
+        }
+
+        toolbar.classList.add('is-body-portal');
+        menu.classList.add('is-body-portal');
+        floatingToolbarPortalReady = true;
+    }
+
+    function getCanvasViewportScale(canvasElement) {
+        if (!canvas || !canvasElement) {
+            return { scaleX: 1, scaleY: 1 };
+        }
+
+        const canvasRect = canvasElement.getBoundingClientRect();
+        const width = Number(canvasElement.width || canvas.getWidth?.() || 1) || 1;
+        const height = Number(canvasElement.height || canvas.getHeight?.() || 1) || 1;
+
+        return {
+            scaleX: canvasRect.width / width || 1,
+            scaleY: canvasRect.height / height || 1,
+        };
+    }
+
+    function transformCanvasPoint(point, viewportTransform) {
+        const transform = Array.isArray(viewportTransform)
+            ? viewportTransform
+            : [1, 0, 0, 1, 0, 0];
+        const x = Number(point?.x || 0);
+        const y = Number(point?.y || 0);
+
+        return {
+            x: x * transform[0] + y * transform[2] + transform[4],
+            y: x * transform[1] + y * transform[3] + transform[5],
+        };
+    }
+
+    function getSelectionCanvasBounds(selection = getActiveObject()) {
+        if (!canvas || !selection) return null;
+
+        const selectedObjects = getSelectedCanvasObjects();
+        const sourceObjects = selectedObjects.length > 1 ? selectedObjects : [selection];
+        const bounds = sourceObjects.reduce(
+            (acc, object) => {
+                if (!object) return acc;
+
+                const coordsList =
+                    typeof object.getCoords === 'function'
+                        ? object.getCoords()
+                        : null;
+                const fromCoords = Array.isArray(coordsList) && coordsList.length
+                    ? {
+                          left: Math.min(...coordsList.map((point) => Number(point?.x || 0))),
+                          top: Math.min(...coordsList.map((point) => Number(point?.y || 0))),
+                          right: Math.max(...coordsList.map((point) => Number(point?.x || 0))),
+                          bottom: Math.max(...coordsList.map((point) => Number(point?.y || 0))),
+                      }
+                    : null;
+                const raw =
+                    typeof object.getBoundingRect === 'function'
+                        ? object.getBoundingRect(true, true)
+                        : null;
+                const coords = fromCoords || raw
+                    ? {
+                          left: Number((fromCoords || raw).left || 0),
+                          top: Number((fromCoords || raw).top || 0),
+                          right: Number(
+                              (fromCoords || raw).right ??
+                                  Number((fromCoords || raw).left || 0) +
+                                      Number((fromCoords || raw).width || 0),
+                          ),
+                          bottom: Number(
+                              (fromCoords || raw).bottom ??
+                                  Number((fromCoords || raw).top || 0) +
+                                      Number((fromCoords || raw).height || 0),
+                          ),
+                      }
+                    : null;
+                if (!coords) return acc;
+
+                acc.left = Math.min(acc.left, coords.left);
+                acc.top = Math.min(acc.top, coords.top);
+                acc.right = Math.max(acc.right, coords.right);
+                acc.bottom = Math.max(acc.bottom, coords.bottom);
+                return acc;
+            },
+            {
+                left: Number.POSITIVE_INFINITY,
+                top: Number.POSITIVE_INFINITY,
+                right: Number.NEGATIVE_INFINITY,
+                bottom: Number.NEGATIVE_INFINITY,
+            },
+        );
+
+        if (
+            !Number.isFinite(bounds.left) ||
+            !Number.isFinite(bounds.top) ||
+            !Number.isFinite(bounds.right) ||
+            !Number.isFinite(bounds.bottom)
+        ) {
+            return null;
+        }
+
+        return bounds;
+    }
+
+    function getSelectionScreenBounds(selection = getActiveObject()) {
+        if (!canvas) return null;
+
+        const canvasElement = canvas.upperCanvasEl || canvas.lowerCanvasEl;
+        const canvasBounds = getSelectionCanvasBounds(selection);
+        if (!canvasElement || !canvasBounds) return null;
+
+        const canvasRect = canvasElement.getBoundingClientRect();
+        const viewportTransform = canvas.viewportTransform || [1, 0, 0, 1, 0, 0];
+        const { scaleX, scaleY } = getCanvasViewportScale(canvasElement);
+        const corners = [
+            { x: canvasBounds.left, y: canvasBounds.top },
+            { x: canvasBounds.right, y: canvasBounds.top },
+            { x: canvasBounds.right, y: canvasBounds.bottom },
+            { x: canvasBounds.left, y: canvasBounds.bottom },
+        ]
+            .map((point) => transformCanvasPoint(point, viewportTransform))
+            .map((point) => ({
+                x: canvasRect.left + point.x * scaleX,
+                y: canvasRect.top + point.y * scaleY,
+            }));
+
+        return corners.reduce(
+            (acc, point) => ({
+                left: Math.min(acc.left, point.x),
+                top: Math.min(acc.top, point.y),
+                right: Math.max(acc.right, point.x),
+                bottom: Math.max(acc.bottom, point.y),
+            }),
+            {
+                left: Number.POSITIVE_INFINITY,
+                top: Number.POSITIVE_INFINITY,
+                right: Number.NEGATIVE_INFINITY,
+                bottom: Number.NEGATIVE_INFINITY,
+            },
+        );
+    }
+
+    function syncFloatingToolbarDebugOverlay(
+        objectScreenBox,
+        toolbarScreenBox,
+        gapPx,
+    ) {
+        const enabled = Boolean(window.__floatingToolbarDebug);
+        const objectOverlayId = 'floatingToolbarDebugObjectBox';
+        const toolbarOverlayId = 'floatingToolbarDebugToolbarBox';
+
+        if (!enabled) {
+            document.getElementById(objectOverlayId)?.remove();
+            document.getElementById(toolbarOverlayId)?.remove();
+            window.__floatingToolbarDebugState = {
+                enabled: false,
+                objectScreenBox: null,
+                toolbarScreenBox: null,
+                gapPx: null,
+                portalToBody: false,
+            };
+            return;
+        }
+
+        const ensureOverlay = (id, color) => {
+            let element = document.getElementById(id);
+            if (!element) {
+                element = document.createElement('div');
+                element.id = id;
+                element.style.position = 'fixed';
+                element.style.pointerEvents = 'none';
+                element.style.zIndex = '999999';
+                element.style.border = `2px solid ${color}`;
+                element.style.borderRadius = '10px';
+                element.style.boxSizing = 'border-box';
+                element.style.background = 'transparent';
+                document.body.appendChild(element);
+            }
+            return element;
+        };
+
+        const objectOverlay = ensureOverlay(objectOverlayId, '#ff4d4f');
+        const toolbarOverlay = ensureOverlay(toolbarOverlayId, '#2f86ff');
+        const applyBox = (element, box) => {
+            if (!box) {
+                element.style.display = 'none';
+                return;
+            }
+
+            element.style.display = 'block';
+            element.style.left = `${Math.round(box.left)}px`;
+            element.style.top = `${Math.round(box.top)}px`;
+            element.style.width = `${Math.max(0, Math.round(box.right - box.left))}px`;
+            element.style.height = `${Math.max(0, Math.round(box.bottom - box.top))}px`;
+        };
+
+        applyBox(objectOverlay, objectScreenBox);
+        applyBox(toolbarOverlay, toolbarScreenBox);
+        window.__floatingToolbarDebugState = {
+            enabled: true,
+            objectScreenBox,
+            toolbarScreenBox,
+            gapPx,
+            portalToBody: Boolean(
+                document.getElementById('floatingObjectToolbar')?.parentElement === document.body,
+            ),
+        };
+    }
+
+    function scheduleFloatingToolbarUpdate(selection = getActiveObject()) {
+        if (floatingToolbarUpdateRafId) {
+            window.cancelAnimationFrame(floatingToolbarUpdateRafId);
+        }
+
+        floatingToolbarUpdateRafId = window.requestAnimationFrame(() => {
+            floatingToolbarUpdateRafId = null;
+            updateFloatingToolbarPosition(selection);
+        });
+    }
+
+    function renderFloatingToolbar(selection = getActiveObject()) {
+        ensureFloatingToolbarPortal();
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        const label = document.getElementById('floatingObjectToolbarLabel');
+        const actions = document.getElementById('floatingObjectToolbarActions');
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        if (!toolbar || !label || !actions || !menu) return;
+
+        const mode = getSelectionToolbarMode(selection);
+        const config = {
+            canvas: {
+                label: 'Canvas',
+                controls: [],
+            },
+            text: {
+                label: 'Text',
+                controls: [
+                    { action: 'edit-text' },
+                    { action: 'text-color' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            image: {
+                label: 'Image',
+                controls: [
+                    { action: 'replace-image' },
+                    { action: 'crop' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            shape: {
+                label: 'Shape',
+                controls: [
+                    { action: 'fill-color' },
+                    { action: 'stroke-color' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            multi: {
+                label: 'Multiple',
+                controls: [
+                    { action: 'align-menu' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            guide: {
+                label: 'Guide',
+                controls: [
+                    { action: 'guide-toggle-visible' },
+                    { action: 'guide-toggle-snap' },
+                    { action: 'guide-clear' },
+                    { action: 'more' },
+                ],
+            },
+        }[mode];
+
+        if (!config || !config.controls.length || (selection && selection.isEditing)) {
+            toolbar.hidden = true;
+            menu.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            updateUxDebugState();
+            return;
+        }
+
+        label.textContent = config.label;
+        actions.innerHTML = config.controls
+            .map(
+                (item) => {
+                    const labelText = item.label || getToolbarActionLabel(item.action);
+                    return `
+                    <button
+                        type="button"
+                        class="floating-toolbar-button"
+                        data-toolbar-action="${item.action}"
+                        title="${labelText}"
+                        aria-label="${labelText}"
+                    ><i class="${getToolbarIconClass(item.action)}" aria-hidden="true"></i></button>
+                `;
+                },
+            )
+            .join('');
+        menu.innerHTML = getToolbarMenuActions(selection, 'floating')
+            .map(renderToolbarMenuAction)
+            .join('');
+        toolbar.hidden = false;
+        toolbarState.floatingToolbarVisible = true;
+        scheduleFloatingToolbarUpdate(selection);
+        updateUxDebugState();
+    }
+
+    function updateFloatingToolbarPosition(selection = getActiveObject()) {
+        ensureFloatingToolbarPortal();
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        if (!toolbar || toolbar.hidden || !canvas) return;
+
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length || selection?.isEditing) {
+            toolbar.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            return;
+        }
+
+        const objectScreenBox = getSelectionScreenBounds(selection || selectedObjects[0]);
+        if (!objectScreenBox) {
+            toolbar.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            return;
+        }
+
+        const canvasElement = canvas.upperCanvasEl || canvas.lowerCanvasEl;
+        if (!canvasElement) return;
+
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        const selectionWidth = Math.max(0, objectScreenBox.right - objectScreenBox.left);
+        const toolbarWidth = toolbarRect.width || 0;
+        const toolbarHeight = toolbarRect.height || 0;
+        const gapPx = 12;
+        const centeredLeft = objectScreenBox.left + selectionWidth / 2 - toolbarWidth / 2;
+        const above = objectScreenBox.top - toolbarHeight - gapPx;
+        const below = objectScreenBox.bottom + gapPx;
+        const nextScreenLeft = Math.max(
+            12,
+            Math.min(centeredLeft, viewportWidth - toolbarWidth - 12),
+        );
+        const nextScreenTop = above >= 12
+            ? Math.max(12, Math.min(above, viewportHeight - toolbarHeight - 12))
+            : Math.max(12, Math.min(below, viewportHeight - toolbarHeight - 12));
+
+        toolbar.style.left = `${Math.round(nextScreenLeft)}px`;
+        toolbar.style.top = `${Math.round(nextScreenTop)}px`;
+        toolbar.style.right = 'auto';
+        toolbar.style.bottom = 'auto';
+        toolbarState.floatingToolbarX = Math.round(nextScreenLeft);
+        toolbarState.floatingToolbarY = Math.round(nextScreenTop);
+        toolbarState.floatingToolbarVisible = !toolbar.hidden;
+        syncFloatingToolbarDebugOverlay(
+            objectScreenBox,
+            {
+                left: Math.round(nextScreenLeft),
+                top: Math.round(nextScreenTop),
+                right: Math.round(nextScreenLeft + toolbarWidth),
+                bottom: Math.round(nextScreenTop + toolbarHeight),
+            },
+            gapPx,
+        );
+        if (activeToolbarMenu === 'floating') {
+            const menu = document.getElementById('floatingObjectToolbarMenu');
+            if (menu && !menu.hidden) {
+                toggleFloatingToolbarMenu();
+                toggleFloatingToolbarMenu();
+            }
+        }
+        updateUxDebugState();
+    }
+
+    function updateContextualSelectionToolbars(selection = getActiveObject()) {
+        renderFloatingToolbar(selection);
+    }
+
+    function runToolbarAction(action, source = 'contextual-toolbar') {
+        const selection = getActiveObject();
+        setLastToolbarAction(action);
+
+        switch (action) {
+            case 'add-text':
+                addText();
+                break;
+            case 'upload-image':
+                getOptionalElement('btnImage')?.click();
+                break;
+            case 'replace-image':
+                activateTab('image');
+                getOptionalElement('uploadImageBtn')?.click();
+                break;
+            case 'add-shape':
+                activateTab('shape');
+                focusSidebarControl('addRect');
+                break;
+            case 'background':
+                activateTab('design');
+                focusSidebarControl('canvasBg');
+                break;
+            case 'guides':
+                activateTab('guides');
+                focusSidebarControl('guideList');
+                break;
+            case 'templates':
+                document
+                    .getElementById('templateGrid')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                break;
+            case 'edit-text':
+                activateTab('text');
+                focusSidebarControl('fontFamily');
+                break;
+            case 'text-color':
+                activateTab('text');
+                document.querySelector('[data-target="textColor"]')?.click();
+                break;
+            case 'fill-color':
+                activateTab('shape');
+                document.querySelector('[data-target="fillColor"]')?.click();
+                break;
+            case 'stroke-color':
+                activateTab('shape');
+                document.querySelector('[data-target="strokeColor"]')?.click();
+                break;
+            case 'brightness':
+                activateTab('image');
+                focusSidebarControl('brightness');
+                break;
+            case 'contrast':
+                activateTab('image');
+                focusSidebarControl('contrast');
+                break;
+            case 'saturation':
+                activateTab('image');
+                focusSidebarControl('saturation');
+                break;
+            case 'blur':
+                activateTab('image');
+                focusSidebarControl('blur');
+                break;
+            case 'flip':
+                forEachSelectedCanvasObject((obj) => {
+                    if (!obj) return false;
+                    obj.set('flipX', !obj.flipX);
+                    updateObjectCoords(obj);
+                    return true;
+                });
+                if (canvas) {
+                    canvas.requestRenderAll();
+                    saveState();
+                    updateSelectionUI();
+                }
+                break;
+            case 'align-menu':
+                activateTab('design');
+                focusSidebarControl('alignCenter');
+                break;
+            case 'duplicate':
+                duplicateActiveObject();
+                break;
+            case 'delete':
+                deleteActiveObject();
+                break;
+            case 'position':
+                activateTab('design');
+                focusSidebarControl('posX');
+                break;
+            case 'font-controls':
+                activateTab('text');
+                focusSidebarControl('fontFamily');
+                break;
+            case 'filters':
+                activateTab('image');
+                focusSidebarControl('brightness');
+                break;
+            case 'opacity':
+                activateTab('design');
+                focusSidebarControl('opacity');
+                break;
+            case 'radius':
+                activateTab('shape');
+                focusSidebarControl('radius');
+                break;
+            case 'stroke-width':
+                activateTab('shape');
+                focusSidebarControl('strokeWidth');
+                break;
+            case 'align':
+                activateTab('design');
+                focusSidebarControl('alignCenter');
+                break;
+            case 'align-left':
+                getOptionalElement('alignLeft')?.click();
+                break;
+            case 'align-center':
+                getOptionalElement('alignCenter')?.click();
+                break;
+            case 'align-right':
+                getOptionalElement('alignRight')?.click();
+                break;
+            case 'align-top':
+                getOptionalElement('alignTop')?.click();
+                break;
+            case 'center-horizontal':
+                getOptionalElement('centerHorizontal')?.click();
+                break;
+            case 'center-vertical':
+                getOptionalElement('centerVertical')?.click();
+                break;
+            case 'bring-front':
+                getOptionalElement('bringFront')?.click();
+                break;
+            case 'send-back':
+                getOptionalElement('sendBack')?.click();
+                break;
+            case 'guide-toggle-visible':
+                getOptionalElement('toggleGuidesVisibility')?.click();
+                break;
+            case 'guide-toggle-snap':
+                getOptionalElement('toggleGuideSnap')?.click();
+                break;
+            case 'guide-clear':
+                getOptionalElement('clearAllGuides')?.click();
+                break;
+            case 'crop':
+                if (selection?.type === 'image') {
+                    openImageCropModal(selection);
+                }
+                break;
+            case 'animation':
+                activateTab('design');
+                focusSidebarControl('animPreset');
+                break;
+            case 'assistant':
+                document.getElementById('editingAssistantCard')?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                });
+                break;
+            case 'more':
+                if (source === 'floating-toolbar') {
+                    toggleFloatingToolbarMenu();
+                } else {
+                    toggleContextualToolbarMenu();
+                }
+                break;
+            default:
+                break;
+        }
+
+        if (action !== 'more') {
+            hideContextualToolbarMenu();
+        }
+
+        updateContextualSelectionToolbars(getActiveObject());
+        if (source === 'floating-toolbar') {
+            scheduleFloatingToolbarUpdate(getActiveObject());
+        }
+        updateUxDebugState(`toolbar:${action}`);
+    }
+
+    function handleToolbarFieldChange(field, value) {
+        const selection = getActiveObject();
+
+        switch (field) {
+            case 'fontFamily':
+                updateActiveObject('fontFamily', value);
+                break;
+            case 'fontSize':
+                handleFontSizeInput(value);
+                break;
+            case 'strokeWidth':
+                updateActiveObject('strokeWidth', Number(value || 0));
+                break;
+            case 'radius':
+                forEachSelectedCanvasObject((obj) => {
+                    if (!obj || !['rect', 'circle', 'triangle', 'polygon', 'path'].includes(String(obj.type || ''))) {
+                        return false;
+                    }
+                    const nextRadius = Number(value || 0);
+                    if (obj.type === 'circle') {
+                        obj.set({ radius: Math.max(1, nextRadius) });
+                    } else {
+                        obj.set({
+                            rx: nextRadius,
+                            ry: nextRadius,
+                        });
+                    }
+                    updateObjectCoords(obj);
+                    return true;
+                });
+                break;
+            default:
+                break;
+        }
+
+        setLastToolbarAction(`field:${field}`);
+        updateContextualSelectionToolbars(selection);
+        updateSelectionUI();
+    }
+
+    function getAssistantConfig(selection = getActiveObject()) {
+        const key = getSelectionModeKey(selection);
+        const selectedObjects = getSelectedCanvasObjects();
+
+        switch (key) {
+            case 'text':
+                return {
+                    title: 'Text selected',
+                    copy: 'Use the text panel to edit font, size, color, alignment, and spacing.',
+                    actions: [
+                        { label: 'Edit Text', run: () => { activateTab('text'); focusSidebarControl('fontFamily'); } },
+                        { label: 'Change Color', run: () => { activateTab('text'); focusSidebarControl('textColor'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'image':
+                return {
+                    title: 'Image selected',
+                    copy: 'Use the images panel to replace, crop, resize, or tweak filters.',
+                    actions: [
+                        { label: 'Replace Image', run: () => { activateTab('image'); getOptionalElement('uploadImageBtn')?.click(); } },
+                        { label: 'Crop', run: () => {
+                            activateTab('image');
+                            const image = getSelectionPrimaryObject((obj) => obj.type === 'image');
+                            if (image) openImageCropModal(image);
+                        } },
+                        { label: 'Filters', run: () => { activateTab('image'); focusSidebarControl('brightness'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'shape':
+                return {
+                    title: 'Shape selected',
+                    copy: 'Use the shapes panel to edit fill, border, size, and position.',
+                    actions: [
+                        { label: 'Fill Color', run: () => { activateTab('shape'); focusSidebarControl('fillColor'); } },
+                        { label: 'Border', run: () => { activateTab('shape'); focusSidebarControl('strokeColor'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'multi':
+                return {
+                    title: 'Multiple items selected',
+                    copy: 'Use alignment and positioning tools to arrange the selected items together.',
+                    actions: [
+                        { label: 'Align Center', run: () => { getOptionalElement('alignCenter')?.click(); } },
+                        { label: 'Bring Front', run: () => { getOptionalElement('bringFront')?.click(); } },
+                        { label: 'Send Back', run: () => { getOptionalElement('sendBack')?.click(); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'guide':
+                return {
+                    title: 'Guide selected',
+                    copy: 'Use guide controls to hide, lock, delete, or change guide styling.',
+                    actions: [
+                        { label: 'Hide / Show', run: () => { activateTab('guides'); getOptionalElement('toggleGuidesVisibility')?.click(); } },
+                        { label: 'Snap On/Off', run: () => { activateTab('guides'); getOptionalElement('toggleGuideSnap')?.click(); } },
+                        { label: 'Clear Guides', run: () => { activateTab('guides'); getOptionalElement('clearAllGuides')?.click(); } },
+                    ],
+                };
+            default:
+                return {
+                    title: 'Start editing',
+                    copy: 'Select something on the board or choose an action below.',
+                    actions: [
+                        { label: 'Add Text', run: () => { getOptionalElement('addTextBtn')?.click(); } },
+                        { label: 'Upload Image', run: () => { getOptionalElement('btnImage')?.click(); } },
+                        { label: 'Add Shape', run: () => { activateTab('shape'); focusSidebarControl('addRect'); } },
+                        { label: 'Change Background', run: () => { activateTab('design'); focusSidebarControl('canvasBg'); } },
+                        { label: 'Guides / Alignment', run: () => { activateTab('guides'); focusSidebarControl('guideList'); } },
+                    ],
+                };
+        }
+    }
+
+    function renderEditingAssistant(selection = getActiveObject()) {
+        const card = document.getElementById('editingAssistantCard');
+        const modeEl = document.getElementById('editingAssistantMode');
+        const copyEl = document.getElementById('editingAssistantCopy');
+        const actionsEl = document.getElementById('editingAssistantActions');
+        if (!card || !modeEl || !copyEl || !actionsEl) return;
+
+        const config = getAssistantConfig(selection);
+        modeEl.textContent = config.title;
+        copyEl.textContent = config.copy;
+        actionsEl.innerHTML = '';
+        config.actions.slice(0, 5).forEach((action) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'editing-assistant-action';
+            button.textContent = action.label;
+            button.addEventListener('click', () => {
+                if (typeof action.run === 'function') {
+                    action.run();
+                    updateUxDebugState(`assistant:${action.label}`);
+                }
+            });
+            actionsEl.appendChild(button);
+        });
+    }
+
+    function getCurrentSelectionType() {
+        return getSelectionModeLabel();
+    }
+
+    function updateUxDebugState(reason = lastContextSwitchReason) {
+        const lowerCanvasEl = canvas?.lowerCanvasEl || null;
+        const upperCanvasEl = canvas?.upperCanvasEl || null;
+        const viewportTransform = Array.isArray(canvas?.viewportTransform)
+            ? canvas.viewportTransform.slice()
+            : null;
+
+        window.__creativeHonourEditorUxDebug = {
+            assetVersion:
+                window.EDITOR_APP_CONFIG?.scriptUrl ||
+                window.EDITOR_APP_CONFIG?.stylesUrl ||
+                'unknown',
+            get currentActiveTab() {
+                return getCurrentActiveTab();
+            },
+            get currentSelectionType() {
+                return getCurrentSelectionType();
+            },
+            get activeSidebarTab() {
+                return getCurrentActiveTab();
+            },
+            get contextualToolbarVisible() {
+                return toolbarState.contextualToolbarVisible;
+            },
+            get floatingToolbarVisible() {
+                return toolbarState.floatingToolbarVisible;
+            },
+            get floatingToolbarX() {
+                return toolbarState.floatingToolbarX;
+            },
+            get floatingToolbarY() {
+                return toolbarState.floatingToolbarY;
+            },
+            get floatingToolbarPortalToBody() {
+                const toolbar = document.getElementById('floatingObjectToolbar');
+                return Boolean(toolbar && toolbar.parentElement === document.body);
+            },
+            get currentZoom() {
+                return currentZoom;
+            },
+            get rightSidebarCollapsed() {
+                return rightSidebarCollapsed;
+            },
+            get leftSidebarCollapsed() {
+                return leftSidebarCollapsed;
+            },
+            get selectedObjectType() {
+                return getSelectionModeKey();
+            },
+            get selectedObjectName() {
+                return getSelectedObjectName();
+            },
+            get lastToolbarAction() {
+                return toolbarState.lastToolbarAction;
+            },
+            get isMobileLayout() {
+                return window.matchMedia?.('(max-width: 700px)').matches || false;
+            },
+            get isTabletLayout() {
+                return window.matchMedia?.('(min-width: 701px) and (max-width: 1100px)').matches || false;
+            },
+            lastContextSwitchReason: reason,
+            get hasEditingAssistantCard() {
+                return Boolean(document.getElementById('editingAssistantCard'));
+            },
+            get hasGuidePanel() {
+                return Boolean(document.getElementById('panel-guides'));
+            },
+        };
+
+        window.__creativeHonourEditorZoomDebug = {
+            designWidth,
+            designHeight,
+            designOrientation,
+            currentZoom,
+            fabricZoom: Number(canvas?.getZoom?.() || currentZoom || 1),
+            canvasWidth: Number(canvas?.getWidth?.() || designWidth || 0),
+            canvasHeight: Number(canvas?.getHeight?.() || designHeight || 0),
+            lowerCanvasWidth: Number(
+                lowerCanvasEl?.width ||
+                    lowerCanvasEl?.getAttribute?.('width') ||
+                    0,
+            ),
+            lowerCanvasHeight: Number(
+                lowerCanvasEl?.height ||
+                    lowerCanvasEl?.getAttribute?.('height') ||
+                    0,
+            ),
+            upperCanvasWidth: Number(
+                upperCanvasEl?.width ||
+                    upperCanvasEl?.getAttribute?.('width') ||
+                    0,
+            ),
+            upperCanvasHeight: Number(
+                upperCanvasEl?.height ||
+                    upperCanvasEl?.getAttribute?.('height') ||
+                    0,
+            ),
+            viewportTransform,
+            activeTemplateType: String(
+                currentPublishedTemplate?.category_slug ||
+                    currentPublishedTemplate?.template_type ||
+                    currentTemplateCategorySlug ||
+                    '',
+            ).trim(),
+            activeEditorMode: String(editorConfig.mode || ''),
+        };
     }
 
     function activateToolbar(btnId) {
@@ -16612,6 +20767,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
         if (!moved) return false;
 
+        if (isNonHonourProductEditor()) {
+            activeObjects.forEach((obj) => keepObjectWithinCanvasBounds(obj));
+        }
+
         const activeObject = canvas.getActiveObject();
         if (activeObject) activeObject.setCoords();
         canvas.requestRenderAll();
@@ -16636,8 +20795,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             object &&
             object.type === 'polygon' &&
             (object.editorRole === 'modular-shape' ||
-                object.name === 'user-shape-modular' ||
-                object.modularConvertedFromBoardBackground === true)
+                object.name === 'user-shape-modular')
         );
     }
 
@@ -16742,9 +20900,20 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
 
     function refreshModularPolygonAppearance(polygon) {
-        if (!isModularShapeObject(polygon) || !isFillableObject(polygon)) return;
+        if (
+            !isModularShapeObject(polygon) ||
+            !isFillableObject(polygon)
+        ) {
+            return;
+        }
+
+        polygon.set({
+            strokeLineJoin: 'round',
+            strokeLineCap: 'round',
+        });
 
         const fillConfig = getObjectFillConfig(polygon);
+
         applyObjectFillConfig(polygon, fillConfig, {
             silent: true,
             followFinishAppearance:
@@ -16752,11 +20921,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
 
         polygon.dirty = true;
+
         if (polygon.canvas) {
             polygon.canvas.requestRenderAll();
         }
     }
-
 
     function getModularPolygonBaseSize(polygon) {
         if (!polygon) {
@@ -17237,32 +21406,105 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
 
 
+    function getRenderedArtboardBounds(renderedRect = null) {
+        if (!canvas) return null;
+
+        const artboardElement = canvas.wrapperEl || holder || canvas.lowerCanvasEl;
+        const rect =
+            renderedRect ||
+            (typeof artboardElement?.getBoundingClientRect === 'function'
+                ? artboardElement.getBoundingClientRect()
+                : null);
+        const width = Number(canvas.getWidth?.() || canvas.width || 0);
+        const height = Number(canvas.getHeight?.() || canvas.height || 0);
+        const displayWidth = Number(rect?.width || holder?.clientWidth || 0);
+        const displayHeight = Number(rect?.height || holder?.clientHeight || 0);
+
+        if (!width || !height || !displayWidth || !displayHeight) {
+            return {
+                width,
+                height,
+                scaleX: 1,
+                scaleY: 1,
+            };
+        }
+
+        return {
+            width,
+            height,
+            scaleX: displayWidth / width,
+            scaleY: displayHeight / height,
+        };
+    }
+
     function keepObjectWithinCanvasBounds(object, padding = 0) {
         if (!canvas || !object || typeof object.getBoundingRect !== 'function') {
             return;
         }
 
+        if (isNonHonourProductEditor()) {
+            const canvasWidth = Number(canvas.getWidth?.() || designWidth || 0);
+            const canvasHeight = Number(canvas.getHeight?.() || designHeight || 0);
+            const rect = object.getBoundingRect(true, true);
+
+            if (!canvasWidth || !canvasHeight || !rect) return;
+
+            const objectWidth = Math.min(
+                canvasWidth,
+                Math.max(1, Number(rect.width || 0)),
+            );
+            const objectHeight = Math.min(
+                canvasHeight,
+                Math.max(1, Number(rect.height || 0)),
+            );
+            const currentLeft = Number(rect.left || 0);
+            const currentTop = Number(rect.top || 0);
+            const maxLeft = Math.max(padding, canvasWidth - padding - objectWidth);
+            const maxTop = Math.max(padding, canvasHeight - padding - objectHeight);
+            const nextRectLeft = clamp(currentLeft, padding, maxLeft);
+            const nextRectTop = clamp(currentTop, padding, maxTop);
+            const deltaX = nextRectLeft - currentLeft;
+            const deltaY = nextRectTop - currentTop;
+
+            if (deltaX || deltaY) {
+                object.left = Number(object.left || 0) + deltaX;
+                object.top = Number(object.top || 0) + deltaY;
+                updateObjectCoords(object);
+            }
+
+            return;
+        }
+
+        const renderedElement = canvas.wrapperEl || holder || canvas.lowerCanvasEl;
+        const renderedRect =
+            renderedElement &&
+            typeof renderedElement.getBoundingClientRect === 'function'
+                ? renderedElement.getBoundingClientRect()
+                : null;
+        const artboardBounds = getRenderedArtboardBounds(renderedRect);
+        if (!artboardBounds?.width || !artboardBounds?.height) return;
+
         const rect = object.getBoundingRect(true, true);
-        const canvasWidth = canvas.getWidth();
-        const canvasHeight = canvas.getHeight();
-        let deltaX = 0;
-        let deltaY = 0;
+        const scaleX = Math.max(Number(artboardBounds.scaleX || 1), 0.0001);
+        const scaleY = Math.max(Number(artboardBounds.scaleY || 1), 0.0001);
+        const objectWidth = Math.min(
+            artboardBounds.width,
+            Math.max(1, Number(rect.width || 0) / scaleX),
+        );
+        const objectHeight = Math.min(
+            artboardBounds.height,
+            Math.max(1, Number(rect.height || 0) / scaleY),
+        );
+        const currentLeft = Number(object.left || 0);
+        const currentTop = Number(object.top || 0);
+        const maxLeft = Math.max(padding, artboardBounds.width - padding - objectWidth);
+        const maxTop = Math.max(padding, artboardBounds.height - padding - objectHeight);
+        const nextLeft = clamp(currentLeft, padding, maxLeft);
+        const nextTop = clamp(currentTop, padding, maxTop);
 
-        if (rect.left < padding) {
-            deltaX = padding - rect.left;
-        } else if (rect.left + rect.width > canvasWidth - padding) {
-            deltaX = canvasWidth - padding - (rect.left + rect.width);
-        }
-
-        if (rect.top < padding) {
-            deltaY = padding - rect.top;
-        } else if (rect.top + rect.height > canvasHeight - padding) {
-            deltaY = canvasHeight - padding - (rect.top + rect.height);
-        }
-
-        if (deltaX || deltaY) {
-            object.left = Number(object.left || 0) + deltaX;
-            object.top = Number(object.top || 0) + deltaY;
+        if (nextLeft !== currentLeft || nextTop !== currentTop) {
+            object.left = nextLeft;
+            object.top = nextTop;
             updateObjectCoords(object);
         }
     }
@@ -17615,31 +21857,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
 
-    let modularShapePanelTarget = null;
-
-    function getModularShapePanelTarget(activeOnly = false) {
-        const active = getActiveObject();
-        if (active && isFillableObject(active)) {
-            modularShapePanelTarget = active;
-            return active;
-        }
-
-        if (activeOnly) {
-            return null;
-        }
-
-        if (
-            modularShapePanelTarget &&
-            isFillableObject(modularShapePanelTarget) &&
-            isLiveCanvasObject(modularShapePanelTarget)
-        ) {
-            return modularShapePanelTarget;
-        }
-
-        modularShapePanelTarget = null;
-        return null;
-    }
-
     function ensureModularShapePanel() {
         let panel = document.getElementById('modularShapePanel');
         if (panel) return panel;
@@ -17713,7 +21930,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularConvertSelected')
             ?.addEventListener('click', () => {
-                const target = getModularShapePanelTarget();
+                const target = getActiveObject();
                 if (!target) return;
                 if (isModularShapeObject(target)) {
                     showStatus('This shape is already modular.', 'info');
@@ -17727,7 +21944,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             });
 
         document.getElementById('modularToggleEdit')?.addEventListener('click', () => {
-            const polygon = getModularShapePanelTarget();
+            const polygon = getActiveObject();
             if (!isModularShapeObject(polygon)) {
                 showStatus('Convert the selected shape to modular first.', 'info');
                 return;
@@ -17739,7 +21956,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularPresetRectangle')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 applyModularShapePreset(polygon, 'rectangle');
             });
@@ -17747,7 +21964,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularPresetGable')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 applyModularShapePreset(polygon, 'gable');
             });
@@ -17755,7 +21972,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularPresetHill')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 applyModularShapePreset(polygon, 'hill');
             });
@@ -17763,7 +21980,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularAddTopPoint')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 if (!polygon.modularEditMode) setModularPolygonEditMode(polygon, true);
                 insertModularPolygonPointOnSide(polygon, 'top');
@@ -17772,7 +21989,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularAddBottomPoint')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 if (!polygon.modularEditMode) setModularPolygonEditMode(polygon, true);
                 insertModularPolygonPointOnSide(polygon, 'bottom');
@@ -17781,7 +21998,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularAddLeftPoint')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 if (!polygon.modularEditMode) setModularPolygonEditMode(polygon, true);
                 insertModularPolygonPointOnSide(polygon, 'left');
@@ -17790,7 +22007,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularAddRightPoint')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 if (!polygon.modularEditMode) setModularPolygonEditMode(polygon, true);
                 insertModularPolygonPointOnSide(polygon, 'right');
@@ -17799,7 +22016,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         document
             .getElementById('modularRemovePoint')
             ?.addEventListener('click', () => {
-                const polygon = getModularShapePanelTarget();
+                const polygon = getActiveObject();
                 if (!isModularShapeObject(polygon)) return;
                 removeSelectedModularPolygonPoint(polygon);
             });
@@ -17809,13 +22026,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function syncModularShapePanel(obj = null) {
         const panel = ensureModularShapePanel();
-        const liveTarget = obj || getActiveObject();
-        const target = liveTarget || (obj === null ? getModularShapePanelTarget() : null);
-        if (liveTarget) {
-            modularShapePanelTarget = isFillableObject(liveTarget) ? liveTarget : null;
-        } else if (!target) {
-            modularShapePanelTarget = null;
-        }
+        const target = obj || getActiveObject();
         const isModular = isModularShapeObject(target);
         const isConvertible = Boolean(target && isFillableObject(target));
 
@@ -17905,8 +22116,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const safeWidth = Math.max(120, Number(width || 0));
         const safeHeight = Math.max(90, Number(height || 0));
         const shoulderY = Math.round(safeHeight * 0.24);
-        const archY1 = Math.round(safeHeight * 0.18);
-        const archY2 = Math.round(safeHeight * 0.08);
 
         if (preset === 'gable') {
             return [
@@ -17921,17 +22130,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         if (preset === 'hill') {
-            return [
-                { x: 0, y: shoulderY },
-                { x: safeWidth * 0.18, y: archY1 },
-                { x: safeWidth * 0.35, y: archY2 },
-                { x: safeWidth * 0.5, y: 0 },
-                { x: safeWidth * 0.65, y: archY2 },
-                { x: safeWidth * 0.82, y: archY1 },
-                { x: safeWidth, y: shoulderY },
-                { x: safeWidth, y: safeHeight },
-                { x: 0, y: safeHeight },
-            ];
+            return getCanonicalModularShapePoints(
+                'hill',
+                safeWidth,
+                safeHeight,
+            );
         }
 
         return [
@@ -17994,7 +22197,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const bounds = getObjectBounds(source, true);
         if (!bounds || !bounds.width || !bounds.height) return null;
 
-        const sourceWasBoardBackground = isEditableBoardBackgroundObject(source);
         const fill = source.fill || rgbaFromHex('#A80000', 100);
         const stroke = source.stroke || rgbaFromHex('#111111', 100);
         const strokeWidth = Number(source.strokeWidth || 0);
@@ -18037,38 +22239,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         modular.editorFollowFinishAppearance = source.editorFollowFinishAppearance;
         modular.dirty = true;
         modular.setCoords();
-
-        if (sourceWasBoardBackground) {
-            modular.modularConvertedFromBoardBackground = true;
-
-            [
-                'name',
-                'editorRole',
-                'aiTarget',
-                'aiRole',
-                'aiLayer',
-                'semanticType',
-                'editableByAi',
-                'aiProtected',
-                'boardManaged',
-                'boardFinishTarget',
-                'boardFinishTargetId',
-                'boardStyleKey',
-                'boardSizeKey',
-                'boardTypeKey',
-                'boardFinishKey',
-                'boardFinishRegisteredAt',
-                'editorFollowFinishAppearance',
-            ].forEach((key) => {
-                if (source[key] !== undefined) {
-                    modular[key] = source[key];
-                }
-            });
-
-            if (source.userCreated !== undefined) {
-                modular.userCreated = source.userCreated;
-            }
-        }
 
         copyAdvancedFillConfigBetweenObjects(source, modular);
 
@@ -18116,6 +22286,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function updateSelectionUI() {
         const obj = getActiveObject();
+        const selectedObjects = getSelectedCanvasObjects();
         if (!obj) {
             Object.values(inputIds).forEach((el) => {
                 if (el) el.value = '';
@@ -18123,6 +22294,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             syncAdvancedFillPanel(null);
             syncAnimationPanel(null);
             syncModularShapePanel(null);
+            activateContextualPanel('no-selection');
             return;
         }
 
@@ -18246,6 +22418,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         syncAnimationPanel(obj);
+        if (selectedObjects.length > 1) {
+            setSelectionEmptyStateVisible(false);
+        }
+        activateContextualPanel();
     }
 
     function centerNewObject(obj) {
@@ -18261,6 +22437,47 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         updateObjectCoords(obj);
         saveState();
         updateSelectionUI();
+    }
+
+    function createDividerLineObject({
+        orientation = 'vertical',
+        length = 220,
+        stroke = '#D4B26A',
+        strokeWidth = 2,
+        name = 'user-line',
+        aiTarget = null,
+        userCreated = true,
+    } = {}) {
+        if (!canvas || !window.fabric) return null;
+
+        const safeOrientation = orientation === 'horizontal' ? 'horizontal' : 'vertical';
+        const safeLength = Math.max(40, Math.round(Number(length || 0)) || 220);
+        const points = safeOrientation === 'horizontal'
+            ? [0, 0, safeLength, 0]
+            : [0, 0, 0, safeLength];
+
+        const line = new window.fabric.Line(points, {
+            stroke,
+            strokeWidth: Math.max(1, Number(strokeWidth || 0) || 2),
+            editorRole: 'user-line',
+            name,
+            userCreated,
+            extraKey: 'dividingLine',
+            extraType: 'quantity',
+            chargeableExtraKey: 'dividingLine',
+            isDividingLine: true,
+            semanticType: 'board-divider',
+            aiRole: 'board-divider',
+            aiLayer: 'content',
+            aiProtected: true,
+            editableByAi: false,
+        });
+
+        if (aiTarget) {
+            line.aiTarget = normalizeAiTarget(aiTarget, 'divider');
+        }
+
+        return line;
     }
 
     function addText() {
@@ -18381,17 +22598,13 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 },
             );
         if (type === 'line')
-            obj = new window.fabric.Line([0, 0, 0, 220], {
+            obj = createDividerLineObject({
+                orientation: 'vertical',
+                length: 220,
                 stroke,
                 strokeWidth: Math.max(1, strokeWidth || 4),
-                editorRole: 'user-line',
                 name: 'user-line',
                 userCreated: true,
-                extraKey: 'dividingLine',
-                extraType: 'quantity',
-                chargeableExtraKey: 'dividingLine',
-                isDividingLine: true,
-                semanticType: 'board-divider',
             });
         if (type === 'modular-shape')
             obj = createModularShape(fill, stroke, strokeWidth);
@@ -18425,6 +22638,57 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
         activateToolbar('btnShapes');
         activateTab('shape');
+    }
+
+    function isFabricTextObject(object) {
+        return Boolean(
+            object &&
+            ['i-text', 'textbox', 'text'].includes(String(object.type || '')),
+        );
+    }
+
+    function applyTextColorToObject(object, fill) {
+        if (!object) return false;
+
+        if (
+            ['activeSelection', 'group'].includes(String(object.type || '')) &&
+            typeof object.getObjects === 'function'
+        ) {
+            return object
+                .getObjects()
+                .filter(Boolean)
+                .reduce(
+                    (changed, child) => applyTextColorToObject(child, fill) || changed,
+                    false,
+                );
+        }
+
+        if (!isFabricTextObject(object)) {
+            return false;
+        }
+
+        const previousFill = String(object.fill || '');
+        object.set('fill', fill);
+
+        if (object.isEditing && typeof object.setSelectionStyles === 'function') {
+            object.setSelectionStyles({ fill });
+        }
+
+        if (object.styles && typeof object.styles === 'object') {
+            Object.values(object.styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    if (charStyle && typeof charStyle === 'object') {
+                        charStyle.fill = fill;
+                    }
+                });
+            });
+        }
+
+        refreshTextObjectLayout(object);
+        updateObjectCoords(object);
+
+        return previousFill !== String(object.fill || '') || Boolean(object.styles);
     }
 
     function applyColorToTarget(targetId, hex, opacity = null) {
@@ -18527,14 +22791,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
         let changed = false;
         selectedObjects.forEach((obj) => {
-            if (
-                targetId === 'textColor' &&
-                ['i-text', 'textbox', 'text'].includes(obj.type)
-            ) {
-                obj.set('fill', rgba);
-                refreshTextObjectLayout(obj);
-                updateObjectCoords(obj);
-                changed = true;
+            if (targetId === 'textColor') {
+                changed = applyTextColorToObject(obj, rgba) || changed;
             }
             if (targetId === 'fillColor' && isFillableObject(obj)) {
                 applyObjectFillConfig(
@@ -19162,9 +23420,38 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 userCreated: options.userCreated !== false,
             });
 
+            const replacementTarget = options.replacementTarget || null;
+            if (replacementTarget) {
+                const targetWidth = Math.max(
+                    Number(replacementTarget.getScaledWidth?.() || replacementTarget.width || 1),
+                    1,
+                );
+                const targetHeight = Math.max(
+                    Number(replacementTarget.getScaledHeight?.() || replacementTarget.height || 1),
+                    1,
+                );
+                const replacementScale = Math.min(
+                    targetWidth / sourceWidth,
+                    targetHeight / sourceHeight,
+                );
+
+                img.set({
+                    left: Number(replacementTarget.left || 0),
+                    top: Number(replacementTarget.top || 0),
+                    angle: Number(replacementTarget.angle || 0),
+                    originX: replacementTarget.originX || 'left',
+                    originY: replacementTarget.originY || 'top',
+                    scaleX: replacementScale,
+                    scaleY: replacementScale,
+                    name: String(replacementTarget.name || options.name || 'product_logo'),
+                    editorRole: 'product-logo',
+                });
+                canvas.remove(replacementTarget);
+            }
+
             applySelectionControlThemeToObject(img);
             canvas.add(img);
-            canvas.centerObject(img);
+            if (!replacementTarget) canvas.centerObject(img);
             img.setCoords();
 
             const rect = img.getBoundingRect(true, true);
@@ -19176,7 +23463,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 1,
             );
 
-            if (growFactor > 1.02) {
+            if (!replacementTarget && growFactor > 1.02) {
                 img.scaleX *= growFactor;
                 img.scaleY *= growFactor;
                 canvas.centerObject(img);
@@ -19190,6 +23477,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             document.getElementById('previewImg').src = url;
             activateToolbar('btnImage');
             activateTab('image');
+            renderProductDetailsPanel();
 
             return img;
         });
@@ -19454,58 +23742,187 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         saveState();
     }
 
+    function renderTemplateCategoryControls() {
+        const categorySelect = document.getElementById('templateCategorySelect');
+        if (!categorySelect) return;
+
+        const categories = getTemplateCategoryOptions();
+        const presentation = getActiveTemplateQuoteBuilderDefinition();
+        const normalizedSlug = currentTemplateCategorySlug || 'honour-boards';
+        const pricingPanelTitle = document.getElementById('pricingPanelTitle');
+        const pricingPanelCopy = document.getElementById('pricingPanelCopy');
+        const loadButton = document.getElementById('addTemplate');
+        const boardTypeLabel = document.getElementById('boardTypeLabel');
+        const boardStyleLabel = document.getElementById('boardStyleLabel');
+        const boardFinishLabel = document.getElementById('boardFinishLabel');
+        const boardSizeLabel = document.getElementById('boardSizeLabel');
+
+        categorySelect.innerHTML = categories
+            .map(
+                (category) =>
+                    `<option value="${String(category.slug || '')}">${category.name || category.slug || 'Category'}</option>`,
+            )
+            .join('');
+        categorySelect.value = normalizedSlug;
+
+        if (pricingPanelTitle) {
+            pricingPanelTitle.textContent =
+                (normalizedSlug === 'honour-boards'
+                    ? presentation.panel_label ||
+                      'Board configuration'
+                    : 'Template preset');
+        }
+
+        if (pricingPanelCopy) {
+            pricingPanelCopy.textContent =
+                (normalizedSlug === 'honour-boards'
+                    ? presentation.panel_copy ||
+                      'Choose a category, then refine the visible filters to load the exact board you want.'
+                    : 'Choose a category, then load a template preset.');
+        }
+
+        const boardTypeSection = document.getElementById('boardTypeSelect')?.closest('.pricing-section');
+        const boardStyleSection = document.getElementById('boardStyleSelect')?.closest('.pricing-section');
+        const boardFinishSection = document.getElementById('boardFinishSection');
+        const boardSizeSection = document.getElementById('boardSizeSection');
+        const deliverySection = document.getElementById('deliveryOptionSelect')?.closest('.pricing-section');
+        const deliveryAddressSection = document.getElementById('deliveryAddressSection');
+
+        const isHonourBoard = normalizedSlug === 'honour-boards';
+
+        setSectionVisibility(boardTypeSection, isHonourBoard);
+        setSectionVisibility(boardStyleSection, isHonourBoard);
+        setSectionVisibility(boardFinishSection, isHonourBoard);
+        setSectionVisibility(boardSizeSection, true);
+
+        setSectionVisibility(deliverySection, isHonourBoard);
+        setSectionVisibility(deliveryAddressSection, isHonourBoard);
+
+        if (boardTypeLabel) {
+            boardTypeLabel.textContent =
+                isHonourBoard ? 'Board type' : presentation.type_label || 'Type';
+        }
+
+        if (boardStyleLabel) {
+            boardStyleLabel.textContent =
+                isHonourBoard ? 'Board style' : presentation.style_label || 'Style';
+        }
+
+        if (boardFinishLabel) {
+            boardFinishLabel.textContent =
+                isHonourBoard ? 'Board finish' : presentation.finish_label || 'Finish';
+        }
+
+        if (boardSizeLabel) {
+            boardSizeLabel.textContent =
+                isHonourBoard ? 'Board size' : presentation.size_label || 'Size';
+        }
+
+        if (loadButton && !isTemplateMode) {
+            loadButton.textContent =
+                isHonourBoard
+                    ? 'Load selected board style'
+                    : presentation.load_button_label ||
+                        'Load selected template';
+        }
+    }
+
+    function renderTemplateFilterControls() {
+        const container = document.getElementById('templateFilterControls');
+        if (!container) return;
+
+        if (currentTemplateCategorySlug !== 'honour-boards') {
+            container.innerHTML = '';
+            return;
+        }
+
+        const filters = remoteTemplateFilters || {};
+        const filterEntries = Object.entries(filters).filter(([key]) => key !== 'category_slug');
+
+        if (!filterEntries.length) {
+            container.innerHTML = '';
+            return;
+        }
+
+        container.innerHTML = filterEntries
+            .map(([key, options]) => {
+                const label = getTemplateFilterLabel(key);
+                const optionList = Array.isArray(options) ? options : [];
+                const selectedValue = currentTemplateFilterState[key] || '';
+
+                return `
+                    <div class="pricing-section">
+                        <label class="pricing-label" for="filter-${key}">${label}</label>
+                        <select class="select" id="filter-${key}" data-filter-key="${key}">
+                            <option value="">All ${label.toLowerCase()}</option>
+                            ${optionList.map((option) => `<option value="${String(option.value || '')}">${String(option.label || option.value || '')}</option>`).join('')}
+                        </select>
+                    </div>
+                `;
+            })
+            .join('');
+
+        filterEntries.forEach(([key]) => {
+            const select = document.getElementById(`filter-${key}`);
+            if (!select) return;
+
+            select.value = currentTemplateFilterState[key] || '';
+            select.addEventListener('change', async (event) => {
+                currentTemplateFilterState[key] = event.target.value;
+                await syncRemoteTemplates();
+            });
+        });
+    }
+
     function renderTemplateSidebar() {
         const grid = document.getElementById('templateGrid');
         if (!grid) return;
-        const templatesByStyle = new Map();
-        getAvailableTemplates().forEach((template) => {
-            if (
-                honourBoardPricingState.boardTypeKey &&
-                template.boardTypeKey !== honourBoardPricingState.boardTypeKey
-            ) {
-                return;
-            }
+        const isHonourBoard = currentTemplateCategorySlug === 'honour-boards';
+        const templates = isHonourBoard
+            ? (() => {
+                const templatesByStyle = new Map();
+                getAvailableTemplates().forEach((template) => {
+                    if (
+                        honourBoardPricingState.boardTypeKey &&
+                        template.boardTypeKey !== honourBoardPricingState.boardTypeKey
+                    ) {
+                        return;
+                    }
 
-            const key = `${template.boardTypeKey}::${template.boardStyleKey}`;
-            const existing = templatesByStyle.get(key);
-            const templateSize = normalizeBoardSizeKey(template.boardSizeKey);
-            const activeSize = normalizeBoardSizeKey(
-                honourBoardPricingState.sizeKey,
-            );
-            const templateScore =
-                templateSize === activeSize ? 3 : templateSize === null ? 2 : 1;
-            const existingSize = existing
-                ? normalizeBoardSizeKey(existing.boardSizeKey)
-                : null;
-            const existingScore =
-                existingSize === activeSize ? 3 : existingSize === null ? 2 : 1;
+                    const key = `${template.boardTypeKey}::${template.boardStyleKey}`;
+                    const existing = templatesByStyle.get(key);
+                    const templateSize = normalizeBoardSizeKey(template.boardSizeKey);
+                    const activeSize = normalizeBoardSizeKey(
+                        honourBoardPricingState.sizeKey,
+                    );
+                    const templateScore =
+                        templateSize === activeSize ? 3 : templateSize === null ? 2 : 1;
+                    const existingSize = existing
+                        ? normalizeBoardSizeKey(existing.boardSizeKey)
+                        : null;
+                    const existingScore =
+                        existingSize === activeSize ? 3 : existingSize === null ? 2 : 1;
 
-            if (!existing || templateScore > existingScore) {
-                templatesByStyle.set(key, template);
-            }
-        });
-        const templates = Array.from(templatesByStyle.values());
+                    if (!existing || templateScore > existingScore) {
+                        templatesByStyle.set(key, template);
+                    }
+                });
+
+                return Array.from(templatesByStyle.values());
+            })()
+            : getAvailableTemplates();
         grid.innerHTML = '';
 
         if (!templates.length) {
             const emptyState = document.createElement('div');
             emptyState.style.padding = '12px';
-            const isLoading = remoteTemplateLibraryState === 'loading';
-            const isError = remoteTemplateLibraryState === 'error';
             emptyState.innerHTML = `
                 <div style="border:1px dashed rgba(255,255,255,0.25);border-radius:18px;background:rgba(255,255,255,0.06);padding:16px;color:#ffffff;">
-                    <h4 style="margin:0 0 8px;font-size:14px;font-weight:700;">${isLoading ? 'Loading templates…' : isError ? 'Template library failed to load' : editorConfig.templateLibraryUrl ? 'Loading templates…' : 'No templates available'}</h4>
-                    <p style="margin:0;font-size:12px;line-height:1.5;color:rgba(255,255,255,0.72);">${isLoading ? 'We are refreshing the board library. Your saved template cards will appear here once the list is ready.' : isError ? (remoteTemplateLibraryError || 'The board library request failed. Try again to reload the available templates.') : editorConfig.templateLibraryUrl ? 'We are refreshing the board library. Your saved template cards will appear here once the list is ready.' : 'No matching templates were found for the current board selection.'}</p>
-                    ${isError ? '<button type="button" id="retryTemplateLibrary" style="margin-top:12px;border:1px solid rgba(255,255,255,0.35);border-radius:999px;padding:8px 14px;background:rgba(255,255,255,0.1);color:#fff;font-size:12px;font-weight:700;cursor:pointer;">Retry</button>' : ''}
+                    <h4 style="margin:0 0 8px;font-size:14px;font-weight:700;">${editorConfig.templateLibraryUrl ? 'Loading templates…' : 'No templates available'}</h4>
+                    <p style="margin:0;font-size:12px;line-height:1.5;color:rgba(255,255,255,0.72);">${editorConfig.templateLibraryUrl ? 'We are refreshing the board library. Your saved template cards will appear here once the list is ready.' : 'No matching templates were found for the current board selection.'}</p>
                 </div>
             `;
             grid.appendChild(emptyState);
-            const retryButton = document.getElementById('retryTemplateLibrary');
-            if (retryButton) {
-                retryButton.addEventListener('click', () => {
-                    syncRemoteTemplates();
-                });
-            }
 
             const addBtn = document.getElementById('addTemplate');
             if (addBtn) {
@@ -19526,7 +23943,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 <span class="template-card-thumb"><img src="${template.thumbnail}" alt="${template.name}"></span>
                     <span class="template-card-body">
                         <span class="template-card-title">${template.name}</span>
-                    <span class="template-card-meta">${String(template.category || 'template').replace('-', ' ')}</span>
+                    <span class="template-card-meta">${String(template.categoryName || template.category || 'template').replace('-', ' ')}</span>
                 </span>`;
             button.addEventListener('click', () => loadTemplate(template));
             grid.appendChild(button);
@@ -19601,7 +24018,47 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
         renderTemplateSidebar();
         clearCanvasBeforeTemplateLoad();
-        resizeCanvasKeepComposition(1920, 1080, true);
+        const templatePayloadForLoad = shouldUseCurrentTemplatePayload
+            ? currentPublishedTemplate.template_payload
+            : template.template_payload;
+        const templateCategorySlug = String(
+            template.categorySlug ||
+                template.category_slug ||
+                currentPublishedTemplate?.category_slug ||
+                currentTemplateCategorySlug ||
+                'honour-boards',
+        )
+            .trim()
+            .toLowerCase();
+        const nonHonourTemplateLoad =
+            isNonHonourProductEditor(templateCategorySlug);
+        const productTemplateForLoad = getProductPanelDefinition(
+            shouldUseCurrentTemplatePayload ? currentPublishedTemplate : template,
+        )
+            ? shouldUseCurrentTemplatePayload ? currentPublishedTemplate : template
+            : null;
+        const productCanvasWidth = Number(templatePayloadForLoad?.width || 0);
+        const productCanvasHeight = Number(templatePayloadForLoad?.height || 0);
+        activeProductTemplateEntry = template;
+        resizeCanvasKeepComposition(
+            productTemplateForLoad && productCanvasWidth > 0
+                ? productCanvasWidth
+                : 1920,
+            productTemplateForLoad && productCanvasHeight > 0
+                ? productCanvasHeight
+                : 1080,
+            true,
+        );
+        if (nonHonourTemplateLoad) {
+            syncNonHonourCanvasPipeline({
+                width: productCanvasWidth > 0 ? productCanvasWidth : designWidth,
+                height: productCanvasHeight > 0 ? productCanvasHeight : designHeight,
+                payloadWidth: productCanvasWidth,
+                payloadHeight: productCanvasHeight,
+                categorySlug: templateCategorySlug,
+                render: false,
+            });
+        }
 
         try {
             const json = shouldUseCurrentTemplatePayload
@@ -19642,7 +24099,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     typeof loadedTemplateFillObject?.fill ||
                     '',
             });
-            canvas.loadFromJSON(normalizedJson, () => {
+            canvas.loadFromJSON(
+                sanitizeCanvasJsonBeforeLoad(normalizedJson),
+                () => {
                 replaceBoardBackgroundImagesWithEditableObjects();
                 syncBoardFillToBoardGeometry();
                 ensureTemplateTextLineBaselines(canvas);
@@ -19681,22 +24140,109 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     applyPattern: false,
                     target: boardFinishTarget || undefined,
                 });
-                if (isTemplateMode) {
+                if (nonHonourTemplateLoad) {
+                    syncNonHonourCanvasPipeline({
+                        width:
+                            productCanvasWidth > 0
+                                ? productCanvasWidth
+                                : canvas.getWidth(),
+                        height:
+                            productCanvasHeight > 0
+                                ? productCanvasHeight
+                                : canvas.getHeight(),
+                        payloadWidth: productCanvasWidth,
+                        payloadHeight: productCanvasHeight,
+                        categorySlug: templateCategorySlug,
+                        render: false,
+                    });
+                } else {
+                    setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
+                }
+                syncProductFrameInputs();
+                if (nonHonourTemplateLoad) {
+                    applyCanvasZoom({ preserveCenter: false });
+                }
+                activeProductTemplateEntry = template;
+                if (isTemplateMode && initialTemplateRouteId) {
                     currentPublishedTemplate = template.persistedTemplateId
                         ? {
                             ...(currentPublishedTemplate || {}),
                             id: template.persistedTemplateId,
                             name: template.name,
                             description: template.description || '',
+                            category_id:
+                                template.categoryId ||
+                                template.category_id ||
+                                resolveTemplateCategoryIdentity(
+                                    template.categorySlug ||
+                                        template.category_slug ||
+                                        currentTemplateCategorySlug,
+                                    template.categoryName ||
+                                        template.category_name ||
+                                        '',
+                                ).id ||
+                                currentPublishedTemplate?.category_id ||
+                                null,
+                            category_slug:
+                                template.categorySlug ||
+                                template.category_slug ||
+                                currentTemplateCategorySlug ||
+                                currentPublishedTemplate?.category_slug ||
+                                null,
+                            category_name:
+                                template.categoryName ||
+                                template.category_name ||
+                                resolveTemplateCategoryIdentity(
+                                    template.categorySlug ||
+                                        template.category_slug ||
+                                        currentTemplateCategorySlug,
+                                ).name ||
+                                currentPublishedTemplate?.category_name ||
+                                '',
                             is_global: template.category === 'shared',
                             thumbnail_url: template.thumbnail || null,
                             template_payload: normalizedJson,
                             board_type_key: template.boardTypeKey || null,
                             board_style_key: template.boardStyleKey || null,
-                            board_size_key: sizeHydration.sizeKey || template.boardSizeKey || null,
+                            board_size_key:
+                                sizeHydration.sizeKey ||
+                                template.boardSizeKey ||
+                                null,
+                            width_mm:
+                                sizeHydration.widthMm ||
+                                template.widthMm ||
+                                null,
+                            height_mm:
+                                sizeHydration.heightMm ||
+                                template.heightMm ||
+                                null,
+                            variant_size_key:
+                                sizeHydration.sizeKey ||
+                                template.variantSizeKey ||
+                                template.boardSizeKey ||
+                                null,
+                            variant_size_label:
+                                template.variantSizeLabel ||
+                                formatBoardSizeLabel(
+                                    sizeHydration.sizeKey ||
+                                    template.variantSizeKey ||
+                                    template.boardSizeKey ||
+                                    '',
+                                ),
                             default_finish_key:
                                 detectedFinishKey || template.defaultFinishKey || null,
+                            price:
+                                Number.isFinite(Number(template.price))
+                                    ? Number(template.price)
+                                    : null,
+                            price_on_application:
+                                Boolean(template.priceOnApplication),
                             pricing_data: template.pricingData || {},
+                            template_type: template.templateType || null,
+                            editor_mode: template.editorMode || null,
+                            editable_zones: cloneSerializableValue(template.editableZones || []),
+                            template_schema: cloneSerializableValue(template.templateSchema || {}),
+                            product_options: cloneSerializableValue(template.productOptions || {}),
                         }
                         : null;
                     syncTemplateEditorUrl(template.persistedTemplateId);
@@ -19711,9 +24257,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 canvas.renderAll();
                 syncCanvasBackgroundField();
                 ensurePrimaryCompositionVisible();
-                applySelectedBoardSize({
-                    fitViewport: options.fitViewport !== false,
-                });
+                if (nonHonourTemplateLoad) {
+                    syncNonHonourCanvasPipeline({
+                        width:
+                            productCanvasWidth > 0
+                                ? productCanvasWidth
+                                : canvas.getWidth(),
+                        height:
+                            productCanvasHeight > 0
+                                ? productCanvasHeight
+                                : canvas.getHeight(),
+                        payloadWidth: productCanvasWidth,
+                        payloadHeight: productCanvasHeight,
+                        categorySlug: templateCategorySlug,
+                    });
+                    if (options.fitViewport !== false) {
+                        fitCanvasToViewport({
+                            preserveCenter: false,
+                            fitToContent: false,
+                        });
+                    }
+                } else {
+                    applySelectedBoardSize({
+                        fitViewport: options.fitViewport !== false,
+                    });
+                }
                 if (isTemplateMode && currentPublishedTemplate) {
                     currentPublishedTemplate = {
                         ...currentPublishedTemplate,
@@ -19764,6 +24332,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 });
                 saveState();
                 updateSelectionUI();
+                renderProductDetailsPanel(template);
                 updateOrientationButton();
                 syncPublishButtonLabel();
                 window.setTimeout(() => {
@@ -19790,15 +24359,83 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function saveCanvasAsTemplate() {
         if (!canvas) return null;
-        return canvas.toJSON(SERIALIZE_PROPS);
+        normalizeCanvasTextStylesForSerialization(canvas);
+        const serialized = canvas.toJSON(SERIALIZE_PROPS);
+        const productTemplateCandidate =
+            currentPublishedTemplate ||
+            editorConfig.initialTemplate ||
+            getActiveProductTemplateEntry();
+        const productTemplate = getProductPanelDefinition(
+            productTemplateCandidate || {},
+        )
+            ? productTemplateCandidate
+            : null;
+        const originalPayload = productTemplate?.template_payload;
+        const originalWidth = Number(originalPayload?.width || 0);
+        const originalHeight = Number(originalPayload?.height || 0);
+
+        if (!isNonHonourProductEditor() && originalWidth > 0 && originalHeight > 0) {
+            serialized.width = originalWidth;
+            serialized.height = originalHeight;
+        }
+
+        if (isNonHonourProductEditor()) {
+            serialized.width = Number(
+                canvas.getWidth?.() || designWidth || 0,
+            );
+            serialized.height = Number(
+                canvas.getHeight?.() || designHeight || 0,
+            );
+        }
+
+        if (productTemplate) {
+            const activeProductTemplate = getActiveProductTemplateEntry() || productTemplate;
+            const categoryData = cloneSerializableValue(
+                activeProductTemplate?.categoryData ||
+                activeProductTemplate?.category_data ||
+                productTemplate?.category_data ||
+                {},
+            ) || {};
+            const productOptions = cloneSerializableValue(
+                activeProductTemplate?.productOptions ||
+                activeProductTemplate?.product_options ||
+                productTemplate?.product_options ||
+                {},
+            ) || {};
+            serialized.category_data = categoryData;
+            serialized.product_options = productOptions;
+            serialized.product_metadata = getProductMetadataState(activeProductTemplate);
+            serialized.template_type =
+                activeProductTemplate?.templateType ||
+                productTemplate?.template_type ||
+                null;
+            serialized.editor_mode =
+                activeProductTemplate?.editorMode ||
+                productTemplate?.editor_mode ||
+                null;
+        }
+
+        return serialized;
     }
 
     function resolveActivePersistedTemplateId() {
         const template = getAvailableTemplates().find(
             (item) => item.id === activeTemplateId,
         );
-        return template && Number.isInteger(template.persistedTemplateId)
-            ? template.persistedTemplateId
+        if (template && Number.isInteger(template.persistedTemplateId)) {
+            return template.persistedTemplateId;
+        }
+
+        const persistedTemplateId = Number(
+            currentPublishedSlide?.template_id ||
+                currentPublishedTemplate?.id ||
+                activeProductTemplateEntry?.persistedTemplateId ||
+                activeProductTemplateEntry?.id ||
+                0,
+        );
+
+        return Number.isInteger(persistedTemplateId) && persistedTemplateId > 0
+            ? persistedTemplateId
             : null;
     }
 
@@ -19868,9 +24505,46 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             true,
         );
         clearCanvasBeforeTemplateLoad();
-        const shouldRestorePersistedHistory = hasPersistedStateForCurrentRoute();
 
-        canvas.loadFromJSON(currentPublishedSlide.slide_payload, () => {
+        const persistedTemplateId = currentPublishedSlide.template_id
+            ? Number(currentPublishedSlide.template_id)
+            : null;
+        const matchedTemplate = getAvailableTemplates().find(
+            (item) => item.persistedTemplateId === persistedTemplateId,
+        );
+        const slideTemplate = currentPublishedSlide.template || initialSlideTemplate || null;
+        const slideCategorySlug = String(
+            currentPublishedSlide.template_category_slug ||
+                slideTemplate?.category_slug ||
+                matchedTemplate?.categorySlug ||
+                'honour-boards',
+        ).trim().toLowerCase();
+        const nonHonourSlideLoad = isNonHonourProductEditor(slideCategorySlug);
+        if (nonHonourSlideLoad) {
+            currentTemplateCategorySlug = slideCategorySlug;
+            activeProductTemplateEntry = matchedTemplate || activeProductTemplateEntry || slideTemplate;
+        }
+        const slidePayloadSize = readCanvasPayloadDimensions(currentPublishedSlide.slide_payload);
+        const templatePayloadSize = readCanvasPayloadDimensions(
+            matchedTemplate?.template_payload || slideTemplate?.template_payload,
+        );
+        const initialSlideCanvasSize = slidePayloadSize || templatePayloadSize || {
+            width: 1920,
+            height: 1080,
+        };
+        if (nonHonourSlideLoad) {
+            syncNonHonourCanvasPipeline({
+                ...initialSlideCanvasSize,
+                payloadWidth: initialSlideCanvasSize.width,
+                payloadHeight: initialSlideCanvasSize.height,
+                categorySlug: slideCategorySlug,
+                render: false,
+            });
+        }
+
+        canvas.loadFromJSON(
+            sanitizeCanvasJsonBeforeLoad(currentPublishedSlide.slide_payload),
+            () => {
             replaceBoardBackgroundImagesWithEditableObjects();
             syncBoardFillToBoardGeometry();
             ensureTemplateTextLineBaselines(canvas);
@@ -19879,12 +24553,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 render: false,
                 save: false,
             });
-            const persistedTemplateId = currentPublishedSlide
-                ? currentPublishedSlide.template_id
-                : null;
-            const matchedTemplate = getAvailableTemplates().find(
-                (item) => item.persistedTemplateId === persistedTemplateId,
-            );
+            if (nonHonourSlideLoad) {
+                syncNonHonourCanvasPipeline({
+                    ...initialSlideCanvasSize,
+                    payloadWidth: initialSlideCanvasSize.width,
+                    payloadHeight: initialSlideCanvasSize.height,
+                    categorySlug: slideCategorySlug,
+                    render: false,
+                });
+            } else {
+                setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
+            }
             activeTemplateId = matchedTemplate ? matchedTemplate.id : null;
             honourBoardPricingState.templateId =
                 activeTemplateId || honourBoardPricingState.templateId;
@@ -19893,14 +24572,15 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             canvas.renderAll();
             syncCanvasBackgroundField();
             setupHonourBoardPricingPanel();
-            applySelectedBoardSize({ fitViewport: true });
-            syncEditorDrivenOptionalExtras();
-
-            if (shouldRestorePersistedHistory && restorePersistedState()) {
-                restoredPersistedHistory = true;
-                return;
+            if (nonHonourSlideLoad) {
+                fitCanvasToViewport({
+                    preserveCenter: false,
+                    fitToContent: false,
+                });
+            } else {
+                applySelectedBoardSize({ fitViewport: true });
             }
-
+            syncEditorDrivenOptionalExtras();
             saveState();
             updateSelectionUI();
             updateOrientationButton();
@@ -19915,59 +24595,65 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (!canvas || !currentPublishedTemplate) return false;
 
         const exactTemplateEntry = createRemoteTemplateEntry(currentPublishedTemplate);
-        if (!exactTemplateEntry) return false;
+        if (exactTemplateEntry) {
+            isInitialTemplateBootstrapPending = true;
+            window.__editorBootstrapState = `initial-template:route:${initialTemplateRouteId || exactTemplateEntry.persistedTemplateId || exactTemplateEntry.id}`;
 
-        isInitialTemplateBootstrapPending = true;
-        window.__editorBootstrapState = `initial-template:route:${initialTemplateRouteId || exactTemplateEntry.persistedTemplateId || exactTemplateEntry.id}`;
+            try {
+                const initialSizeHydration = resolveTemplateHydrationSize(
+                    currentPublishedTemplate,
+                    currentPublishedTemplate.template_payload,
+                    currentPublishedTemplate.pricing_data || null,
+                );
+                honourBoardPricingState.boardTypeKey = String(
+                    currentPublishedTemplate.board_type_key ||
+                    exactTemplateEntry.boardTypeKey ||
+                    honourBoardPricingState.boardTypeKey ||
+                    '',
+                );
+                honourBoardPricingState.boardStyleKey = String(
+                    currentPublishedTemplate.board_style_key ||
+                    exactTemplateEntry.boardStyleKey ||
+                    honourBoardPricingState.boardStyleKey ||
+                    '',
+                );
+                honourBoardPricingState.sizeKey = String(
+                    initialSizeHydration.sizeKey ||
+                    currentPublishedTemplate.board_size_key ||
+                    exactTemplateEntry.boardSizeKey ||
+                    honourBoardPricingState.sizeKey ||
+                    '',
+                );
+                honourBoardPricingState.finishKey = String(
+                    currentPublishedTemplate.default_finish_key ||
+                    exactTemplateEntry.defaultFinishKey ||
+                    honourBoardPricingState.finishKey ||
+                    '',
+                );
+                honourBoardPricingState.templateId = exactTemplateEntry.id;
+                activeTemplateId = exactTemplateEntry.id;
 
-        try {
-            honourBoardPricingState.boardTypeKey = String(
-                currentPublishedTemplate.board_type_key ||
-                exactTemplateEntry.boardTypeKey ||
-                honourBoardPricingState.boardTypeKey ||
-                '',
-            );
-            honourBoardPricingState.boardStyleKey = String(
-                currentPublishedTemplate.board_style_key ||
-                exactTemplateEntry.boardStyleKey ||
-                honourBoardPricingState.boardStyleKey ||
-                '',
-            );
-            honourBoardPricingState.sizeKey = String(
-                currentPublishedTemplate.board_size_key ||
-                exactTemplateEntry.boardSizeKey ||
-                honourBoardPricingState.sizeKey ||
-                '',
-            );
-            honourBoardPricingState.finishKey = String(
-                currentPublishedTemplate.default_finish_key ||
-                exactTemplateEntry.defaultFinishKey ||
-                honourBoardPricingState.finishKey ||
-                '',
-            );
-            honourBoardPricingState.templateId = exactTemplateEntry.id;
-            activeTemplateId = exactTemplateEntry.id;
+                setupHonourBoardPricingPanel({
+                    preferredSizeKey: honourBoardPricingState.sizeKey,
+                    preserveCurrentSizeKey: true,
+                });
+                renderTemplateSidebar();
 
-            setupHonourBoardPricingPanel({
-                preferredSizeKey: honourBoardPricingState.sizeKey,
-                preserveCurrentSizeKey: true,
-            });
-            renderTemplateSidebar();
+                await loadTemplate(exactTemplateEntry, {
+                    fitViewport: true,
+                });
 
-            await loadTemplate(exactTemplateEntry, {
-                fitViewport: true,
-            });
-
-            hasLoadedInitialTemplate = true;
-            return true;
-        } catch (error) {
-            console.error('Initial route template load failed:', error);
-            return false;
-        } finally {
-            isInitialTemplateBootstrapPending = false;
-            window.__editorBootstrapState = hasLoadedInitialTemplate
-                ? 'initial-template:loaded'
-                : 'initial-template:failed';
+                hasLoadedInitialTemplate = true;
+                return true;
+            } catch (error) {
+                console.error('Initial route template load failed:', error);
+                return false;
+            } finally {
+                isInitialTemplateBootstrapPending = false;
+                window.__editorBootstrapState = hasLoadedInitialTemplate
+                    ? 'initial-template:loaded'
+                    : 'initial-template:failed';
+            }
         }
 
         if (
@@ -20113,7 +24799,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             honourBoardPricingState.sizeKey =
                 initialSizeHydration.sizeKey ||
                 String(currentPublishedTemplate.board_size_key || '');
-            canvas.loadFromJSON(normalizedPayload, () => {
+            canvas.loadFromJSON(
+                sanitizeCanvasJsonBeforeLoad(normalizedPayload),
+                () => {
                 currentPublishedTemplate.template_payload = normalizedPayload;
                 replaceBoardBackgroundImagesWithEditableObjects();
                 syncBoardFillToBoardGeometry();
@@ -20153,6 +24841,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     applyPattern: false,
                     target: boardFinishTarget || undefined,
                 });
+                setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
                 activeTemplateId = currentPublishedTemplate
                     ? `db-template-${currentPublishedTemplate.id}`
                     : null;
@@ -20230,7 +24919,14 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const defaults = isTemplateMode
             ? inferTemplateDetails()
             : { name: inferSlideName(), description: '' };
-        const details = await promptForDocumentDetails(defaults);
+        const details =
+            isTemplateMode &&
+            currentPublishedTemplate &&
+            getProductPanelDefinition({
+                templateType: currentPublishedTemplate.template_type,
+            })
+                ? { confirmed: true, ...defaults }
+                : await promptForDocumentDetails(defaults);
 
         if (!details.confirmed || !details.name) return;
 
@@ -20269,21 +24965,140 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 : null;
 
             const payload = isTemplateMode
-                ? {
+                ? (() => {
+                    const productTemplate = getActiveProductTemplateEntry();
+                    const draftTemplate = editorConfig.draftTemplate || {};
+                    const isNewTemplate = !currentPublishedTemplate;
+                    const draftBoardTypeKey = String(
+                        draftTemplate.board_type_key ||
+                        draftTemplate.boardTypeKey ||
+                        '',
+                    );
+                    const draftBoardStyleKey = String(
+                        draftTemplate.board_style_key ||
+                        draftTemplate.boardStyleKey ||
+                        '',
+                    );
+                    const draftSizeKey = String(
+                        draftTemplate.board_size_key ||
+                        draftTemplate.boardSizeKey ||
+                        draftTemplate.variant_size_key ||
+                        draftTemplate.variantSizeKey ||
+                        '',
+                    );
+                    const draftFinishKey = String(
+                        draftTemplate.default_finish_key ||
+                        draftTemplate.defaultFinishKey ||
+                        '',
+                    );
+                    const effectiveBoardTypeKey =
+                        (isNewTemplate && draftBoardTypeKey) ||
+                        honourBoardPricingState.boardTypeKey ||
+                        null;
+                    const effectiveBoardStyleKey =
+                        (isNewTemplate && draftBoardStyleKey) ||
+                        honourBoardPricingState.boardStyleKey ||
+                        null;
+                    const effectiveSizeKey =
+                        (isNewTemplate && draftSizeKey) ||
+                        honourBoardPricingState.sizeKey ||
+                        null;
+                    const sizeEntries = resolveSizeEntries();
+                    const selectedSizeEntry =
+                        sizeEntries[honourBoardPricingState.sizeKey] || null;
+                    const parsedSize =
+                        parseBoardSizeDimensions(
+                            honourBoardPricingState.sizeKey,
+                            selectedSizeEntry?.label || '',
+                        ) || {};
+
+                    return {
                     name: details.name,
                     description: details.description || '',
+                    category_id:
+                        currentPublishedTemplate?.category_id ||
+                        editorConfig.draftTemplate?.category_id ||
+                        null,
                     template_payload: saveCanvasAsTemplate(),
                     thumbnail_data: previewImageData,
                     board_type_key:
-                        honourBoardPricingState.boardTypeKey || null,
+                        effectiveBoardTypeKey,
                     board_style_key:
-                        honourBoardPricingState.boardStyleKey || null,
+                        effectiveBoardStyleKey,
                     board_size_key:
-                        honourBoardPricingState.sizeKey || null,
+                        effectiveSizeKey,
+                        width_mm:
+                        parsedSize.width ||
+                        selectedSizeEntry?.widthMm ||
+                        Number(draftTemplate.width_mm || 0) ||
+                        null,
+                    height_mm:
+                        parsedSize.height ||
+                        selectedSizeEntry?.heightMm ||
+                        Number(draftTemplate.height_mm || 0) ||
+                        null,
+                    variant_size_key:
+                        effectiveSizeKey,
+                    variant_size_label:
+                        selectedSizeEntry?.label ||
+                        formatBoardSizeLabel(
+                            effectiveSizeKey || '',
+                        ) ||
+                        null,
                     default_finish_key:
-                        getSelectedBoardFinishCanonicalKey() || null,
+                        (isNewTemplate && draftFinishKey) ||
+                        getSelectedBoardFinishCanonicalKey() ||
+                        null,
+                    price:
+                        isNewTemplate && draftTemplate.price !== null && draftTemplate.price !== undefined
+                            ? Number(draftTemplate.price)
+                            : selectedSizeEntry?.price === 'POA'
+                            ? null
+                            : selectedSizeEntry?.price ??
+                                draftTemplate.price ??
+                                null,
+                    price_on_application:
+                        (isNewTemplate && Boolean(draftTemplate.price_on_application)) ||
+                        selectedSizeEntry?.price === 'POA' ||
+                        Boolean(selectedSizeEntry?.priceOnApplication) ||
+                        Boolean(draftTemplate.price_on_application),
                     pricing_data: getPricingData(),
-                }
+                    ...(getProductPanelDefinition(productTemplate)
+                        ? {
+                            template_type:
+                                productTemplate?.templateType ||
+                                currentPublishedTemplate?.template_type ||
+                                null,
+                            editor_mode:
+                                productTemplate?.editorMode ||
+                                currentPublishedTemplate?.editor_mode ||
+                                null,
+                            editable_zones: cloneSerializableValue(
+                                productTemplate?.editableZones ||
+                                currentPublishedTemplate?.editable_zones ||
+                                [],
+                            ),
+                            template_schema: cloneSerializableValue(
+                                productTemplate?.templateSchema ||
+                                currentPublishedTemplate?.template_schema ||
+                                {},
+                            ),
+                            product_options: cloneSerializableValue(
+                                getActiveProductTemplateEntry()?.productOptions ||
+                                productTemplate?.productOptions ||
+                                currentPublishedTemplate?.product_options ||
+                                {},
+                            ),
+                            category_data: cloneSerializableValue(
+                                getActiveProductTemplateEntry()?.categoryData ||
+                                productTemplate?.categoryData ||
+                                currentPublishedTemplate?.category_data ||
+                                {},
+                            ),
+                        }
+                        : {}),
+                    };
+                })()
                 : {
                     name: details.name,
                     template_id: resolveActivePersistedTemplateId(),
@@ -20346,7 +25161,33 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
             if (response && response.data) {
                 if (isTemplateMode) {
-                    currentPublishedTemplate = response.data;
+                    currentPublishedTemplate = {
+                        ...(currentPublishedTemplate || {}),
+                        ...response.data,
+                        category_id:
+                            response.data.category_id ||
+                            resolveTemplateCategoryIdentity(
+                                currentPublishedTemplate?.category_slug ||
+                                    currentTemplateCategorySlug,
+                                currentPublishedTemplate?.category_name || '',
+                            ).id ||
+                            currentPublishedTemplate?.category_id ||
+                            null,
+                        category_slug:
+                            response.data.category_slug ||
+                            currentPublishedTemplate?.category_slug ||
+                            currentTemplateCategorySlug ||
+                            null,
+                        category_name:
+                            response.data.category_name ||
+                            resolveTemplateCategoryIdentity(
+                                currentPublishedTemplate?.category_slug ||
+                                    currentTemplateCategorySlug,
+                                currentPublishedTemplate?.category_name || '',
+                            ).name ||
+                            currentPublishedTemplate?.category_name ||
+                            '',
+                    };
                     currentPublishedTemplate.name = details.name;
                     currentPublishedTemplate.description =
                         details.description || '';
@@ -20507,7 +25348,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
         }
 
-        canvas.setDimensions({ width: newWidth, height: newHeight });
+        if (isNonHonourProductEditor()) {
+            syncNonHonourCanvasPipeline({
+                width: newWidth,
+                height: newHeight,
+                payloadWidth: newWidth,
+                payloadHeight: newHeight,
+                render: false,
+            });
+        } else {
+            canvas.setDimensions({ width: newWidth, height: newHeight });
+            setDesignCanvasSize(newWidth, newHeight);
+        }
         document.getElementById('frameW').value = newWidth;
         document.getElementById('frameH').value = newHeight;
         canvas.requestRenderAll();
@@ -20517,7 +25369,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function updateOrientationButton() {
         if (!canvas) return;
-        const isLandscape = canvas.width >= canvas.height;
+        const isLandscape = designOrientation !== 'portrait';
         const label = document.getElementById('orientationLabel');
         const button = document.getElementById('btnOrientation');
         if (label) label.textContent = isLandscape ? 'Landscape' : 'Portrait';
@@ -20530,7 +25382,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function toggleOrientation() {
         if (!canvas) return;
         stopAnimationPreview(true);
-        if (canvas.width >= canvas.height) {
+        if (designOrientation !== 'portrait') {
             resizeCanvasKeepComposition(1080, 1920, false, true);
             document.getElementById('frameRatio').value = '9:16';
         } else {
@@ -21117,18 +25969,25 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             rightControl1X,
             rightControl2X,
         } = getSmoothHillGeometry(width, height);
-        const r = Math.max(0, Math.min(Number(bottomRadius || 0), w * 0.12, h * 0.12));
+
+        const r = Math.max(
+            0,
+            Math.min(Number(bottomRadius || 0), w * 0.12, h * 0.12),
+        );
 
         return `M 0 ${shoulderY}
-        C ${leftControl1X} ${shoulderY}, ${leftControl2X} ${peakY}, ${w * 0.5} ${peakY}
-        C ${rightControl1X} ${peakY}, ${rightControl2X} ${shoulderY}, ${w} ${shoulderY}
+        C ${leftControl1X} ${shoulderY},
+          ${leftControl2X} ${peakY},
+          ${w * 0.5} ${peakY}
+        C ${rightControl1X} ${peakY},
+          ${rightControl2X} ${shoulderY},
+          ${w} ${shoulderY}
         L ${w} ${h - r}
         Q ${w} ${h} ${w - r} ${h}
         L ${r} ${h}
         Q 0 ${h} 0 ${h - r}
         Z`;
     }
-
 
 
 
@@ -21173,6 +26032,40 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             activateToolbar('btnShapes');
             activateTab('shape');
         });
+        addOptionalElementListener('emptyAddText', 'click', () => {
+            const addTextButton = getOptionalElement('addTextBtn');
+            const toolbarTextButton = getOptionalElement('btnText');
+            if (addTextButton) {
+                addTextButton.click();
+                return;
+            }
+            if (toolbarTextButton) {
+                toolbarTextButton.click();
+                return;
+            }
+            addText();
+        });
+        addOptionalElementListener('emptyUploadImage', 'click', () => {
+            const toolbarImageButton = getOptionalElement('btnImage');
+            const uploadInput = getOptionalElement('imageUpload');
+            if (toolbarImageButton) {
+                toolbarImageButton.click();
+                return;
+            }
+            uploadInput?.click();
+        });
+        addOptionalElementListener('emptyAddShape', 'click', () => {
+            activateToolbar('btnShapes');
+            activateTab('shape');
+        });
+        addOptionalElementListener('emptyChangeBackground', 'click', () => {
+            activateTab('design');
+            focusSidebarControl('canvasBg');
+        });
+        addOptionalElementListener('emptyOpenGuides', 'click', () => {
+            activateTab('guides');
+            focusSidebarControl('guideList');
+        });
         addOptionalElementListener('btnImage', 'click', () =>
             getOptionalElement('imageUpload')?.click(),
         );
@@ -21186,14 +26079,19 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
         addOptionalElementListener('btnReset', 'click', resetCanvas);
         addOptionalElementListener('btnZoomIn', 'click', () => {
-            currentZoom = clamp(currentZoom + 0.1, 0.2, 1.4);
+                currentZoom = clamp(currentZoom + 0.1, 0.2, 2.0);
             applyCanvasZoom();
             activateToolbar('btnZoomIn');
         });
         addOptionalElementListener('btnZoomOut', 'click', () => {
-            currentZoom = clamp(currentZoom - 0.1, 0.2, 1.4);
+                currentZoom = clamp(currentZoom - 0.1, 0.2, 2.0);
             applyCanvasZoom();
             activateToolbar('btnZoomOut');
+        });
+        addOptionalElementListener('zoomPresetSelect', 'change', (event) => {
+            const percentage = Number(event.target.value || 100);
+            currentZoom = clamp(percentage / 100, 0.2, 2.0);
+            applyCanvasZoom();
         });
 
         if (exportButton) {
@@ -21221,6 +26119,68 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
         });
 
+        addOptionalElementListener('toggleLeftSidebar', 'click', () =>
+            toggleSidebar('left'),
+        );
+        addOptionalElementListener('toggleRightSidebar', 'click', () =>
+            toggleSidebar('right'),
+        );
+        addOptionalElementListener('restoreLeftSidebar', 'click', () =>
+            toggleSidebar('left'),
+        );
+        addOptionalElementListener('restoreRightSidebar', 'click', () =>
+            toggleSidebar('right'),
+        );
+
+        const floatingToolbarActions = document.getElementById(
+            'floatingObjectToolbarActions',
+        );
+        const floatingToolbarMenu = document.getElementById(
+            'floatingObjectToolbarMenu',
+        );
+
+        const resolveToolbarAction = (target) => {
+            const action = target?.closest?.('[data-toolbar-action]')?.dataset
+                ?.toolbarAction;
+            if (action) {
+                return action;
+            }
+
+            const field = target?.closest?.('[data-toolbar-field]')?.dataset
+                ?.toolbarField;
+            if (field) {
+                return field;
+            }
+
+            return '';
+        };
+
+        floatingToolbarActions?.addEventListener('click', (event) => {
+            const action = resolveToolbarAction(event.target);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            runToolbarAction(action, 'floating-toolbar');
+        });
+
+        floatingToolbarMenu?.addEventListener('click', (event) => {
+            const action = resolveToolbarAction(event.target);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            runToolbarAction(action, 'floating-toolbar');
+        });
+
+        document.addEventListener('click', (event) => {
+            const target = event.target;
+            if (
+                !target?.closest?.('#floatingObjectToolbar') &&
+                !target?.closest?.('#floatingObjectToolbarMenu')
+            ) {
+                hideContextualToolbarMenu();
+            }
+        });
+
         const boardTypeSelect = document.getElementById('boardTypeSelect');
         const boardStyleSelect = document.getElementById('boardStyleSelect');
         const boardFinishSelect = document.getElementById('boardFinishSelect');
@@ -21228,7 +26188,39 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const deliveryOptionSelect = document.getElementById(
             'deliveryOptionSelect',
         );
+        const templateCategorySelect = document.getElementById(
+            'templateCategorySelect',
+        );
         const addTemplateButton = document.getElementById('addTemplate');
+
+        renderTemplateCategoryControls();
+        renderTemplateFilterControls();
+
+        templateCategorySelect?.addEventListener('change', async (event) => {
+            currentTemplateCategorySlug = event.target.value || 'honour-boards';
+            if (isPublicMode) {
+                const allowedCategorySlugs = getTemplateCategoryOptions()
+                    .map((category) => String(category.slug || '').trim())
+                    .filter(Boolean);
+
+                if (!allowedCategorySlugs.includes(currentTemplateCategorySlug)) {
+                    currentTemplateCategorySlug = allowedCategorySlugs[0] || 'honour-boards';
+                    return;
+                }
+            }
+            activeProductTemplateEntry = null;
+            renderProductDetailsPanel(null);
+            currentTemplateFilterState = {};
+            if (currentTemplateCategorySlug !== 'honour-boards') {
+                honourBoardPricingState.boardTypeKey = '';
+                honourBoardPricingState.boardStyleKey = '';
+                honourBoardPricingState.finishKey = '';
+                honourBoardPricingState.sizeKey = '';
+            }
+            renderTemplateCategoryControls();
+            renderTemplateFilterControls();
+            await syncRemoteTemplates();
+        });
 
         boardTypeSelect?.addEventListener('change', async (event) => {
             honourBoardPricingState.boardTypeKey = event.target.value;
@@ -21258,7 +26250,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
 
         boardFinishSelect?.addEventListener('change', (event) => {
-            setBoardFinish(event.target.value, 'board-select');
+            const nextFinishKey = String(event.target.value || '');
+            setBoardFinish(nextFinishKey, 'board-select');
+            loadBoardVariantForCurrentSelection({
+                finishKey: nextFinishKey,
+                allowPrototypeFallback: true,
+            }).catch((error) => {
+                console.error(
+                    'Template reload failed after finish change:',
+                    error,
+                );
+            });
         });
 
         boardSizeSelect?.addEventListener('change', async (event) => {
@@ -21299,26 +26301,41 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.templateId ||
                 addTemplateButton.dataset.defaultTemplateId ||
                 '';
-            if (
-                !honourBoardPricingState.boardTypeKey ||
-                !honourBoardPricingState.boardStyleKey
-            ) {
+            if (!templateId) {
                 showStatus(
-                    isTemplateMode
-                        ? 'Select a board type and template style first.'
-                        : 'Select a board type and style first.',
+                    currentTemplateCategorySlug === 'honour-boards'
+                        ? 'Select a board style first.'
+                        : `Select a ${getActiveTemplateQuoteBuilderDefinition().template_label || 'template'} first.`,
                     'info',
                 );
                 return;
             }
 
-            const loaded = await loadBoardVariantForCurrentSelection({
-                allowPrototypeFallback: true,
-            });
+            if (currentTemplateCategorySlug === 'honour-boards') {
+                if (
+                    !honourBoardPricingState.boardTypeKey ||
+                    !honourBoardPricingState.boardStyleKey
+                ) {
+                    showStatus(
+                        isTemplateMode
+                            ? 'Select a board type and template style first.'
+                            : 'Select a board type and style first.',
+                        'info',
+                    );
+                    return;
+                }
 
-            if (!loaded) {
-                await loadTemplate(templateId);
+                const loaded = await loadBoardVariantForCurrentSelection({
+                    allowPrototypeFallback: true,
+                });
+
+                if (!loaded) {
+                    await loadTemplate(templateId);
+                }
+                return;
             }
+
+            await loadTemplate(templateId);
         });
 
         if (!isPublicMode) {
@@ -21393,6 +26410,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             addShape('modular-shape'),
         );
         addOptionalElementListener('addLine', 'click', () => addShape('line'));
+        addOptionalElementListener('selectionQuickAddText', 'click', addText);
+        addOptionalElementListener('selectionQuickUploadImage', 'click', () =>
+            getOptionalElement('btnImage')?.click(),
+        );
+        addOptionalElementListener('selectionQuickAddShape', 'click', () => {
+            activateTab('shape');
+            focusSidebarControl('addRect');
+        });
+        addOptionalElementListener('selectionQuickOpenGuides', 'click', () => {
+            activateTab('guides');
+            focusSidebarControl('guideList');
+        });
 
         ensureCanvasSizePanel();
         ensureModularShapePanel();
@@ -21405,13 +26434,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     try {
                         const source = event.target.result;
                         const editorRole = await detectUploadedLogoRole(source);
+                        const replacementTarget = pendingProductLogoObjectName
+                            ? findCanvasObjectByName(pendingProductLogoObjectName)
+                            : null;
                         await loadImageFromData(source, {
                             editorRole,
                             name:
-                                editorRole === 'vinyl-logo'
+                                replacementTarget?.name || (editorRole === 'vinyl-logo'
                                     ? 'vinyl-logo'
-                                    : 'printed-logo',
+                                    : 'printed-logo'),
+                            replacementTarget,
                         });
+                        pendingProductLogoObjectName = '';
                         syncEditorDrivenOptionalExtras();
                     } catch (error) {
                         console.error('Image upload failed:', error);
@@ -21422,6 +26456,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                             true,
                         );
                     } finally {
+                        pendingProductLogoObjectName = '';
                         e.target.value = '';
                     }
                 };
@@ -21957,17 +26992,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function bindCanvasEvents() {
         if (!canvas) return;
-        canvas.on('after:render', renderCanvasSnapGuides);
+        canvas.on('after:render', () => {
+            renderCanvasSnapGuides();
+            scheduleFloatingToolbarUpdate();
+        });
         canvas.on('selection:created', () => {
             clearCanvasSnapGuides();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('selection:updated', () => {
             clearCanvasSnapGuides();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('selection:cleared', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
+            hideContextualToolbarMenu();
+            const floatingToolbar = document.getElementById('floatingObjectToolbar');
+            if (floatingToolbar) {
+                floatingToolbar.hidden = true;
+            }
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            toolbarState.floatingToolbarVisible = false;
             clearCanvasSnapGuides();
             if (canvas) canvas.defaultCursor = 'default';
             updateSelectionUI();
@@ -21991,9 +27039,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             if (!event?.target || !isModularShapeObject(event.target)) {
                 hideControlTooltip();
             }
+
+            if (event?.target && hoverLabelState.visible) {
+                const label = getHoverLabelForObject(event.target);
+                if (label) {
+                    showHoverObjectLabel(label, event);
+                }
+            }
         });
         canvas.on('mouse:down', (event) => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             if (!event?.target) {
                 applyCanvasDragSelectionTheme();
             }
@@ -22043,9 +27099,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 allowSnapping: false,
                 clearDelay: 120,
             });
+            scheduleFloatingToolbarUpdate(clickedTarget || getActiveObject());
         });
         canvas.on('mouse:out', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             snapGuidePointerState.clickTarget = null;
             snapGuidePointerState.dragged = false;
             clearCanvasSnapGuides();
@@ -22059,11 +27117,20 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     event?.e || event,
                     'modular-shape-hint',
                 );
+                hideHoverObjectLabel();
+                return;
+            }
+
+            const label = getHoverLabelForObject(event?.target);
+            if (label) {
+                canvas.defaultCursor = 'default';
+                showHoverObjectLabel(label, event);
             }
         });
         canvas.on('mouse:dblclick', (event) => {
             if (isModularShapeObject(event?.target)) {
                 hideControlTooltip();
+                hideHoverObjectLabel();
                 canvas.setActiveObject(event.target);
                 toggleModularPolygonEditMode(event.target);
                 updateSelectionUI();
@@ -22076,20 +27143,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 keepObjectWithinCanvasBounds(event.target);
                 applyCanvasSnappingAndMeasurements(event.target);
                 keepObjectWithinCanvasBounds(event.target);
+                scheduleFloatingToolbarUpdate(event.target);
             }
         });
-        canvas.on('object:scaling', () => {
+        canvas.on('object:scaling', (event) => {
             hideControlTooltip();
             snapGuidePointerState.dragged = true;
             clearCanvasSnapGuides();
+            if (isNonHonourProductEditor()) {
+                keepObjectWithinCanvasBounds(event?.target || canvas.getActiveObject());
+            }
+            scheduleFloatingToolbarUpdate();
         });
-        canvas.on('object:rotating', () => {
+        canvas.on('object:rotating', (event) => {
             hideControlTooltip();
             snapGuidePointerState.dragged = true;
             clearCanvasSnapGuides();
+            if (isNonHonourProductEditor()) {
+                keepObjectWithinCanvasBounds(event?.target || canvas.getActiveObject());
+            }
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('before:transform', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             clearCanvasSnapGuides();
         });
         canvas.on('object:modified', () => {
@@ -22103,6 +27180,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
             saveState();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate(activeObject);
             syncEditorDrivenOptionalExtras();
             syncEditorWatermarkOverlay();
         });
@@ -22207,7 +27285,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             showStatus('Loading Fabric.js editor…', 'info', true);
             await ensureFabricLoaded();
             clearStatus();
+            patchFabricTextBaselineHandling();
             setupFabricCustomControls();
+            ensureFloatingToolbarPortal();
 
             canvas = new window.fabric.Canvas('canvas', {
                 width: 1920,
@@ -22216,6 +27296,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 preserveObjectStacking: true,
                 selection: true,
             });
+            setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
             applyCanvasDragSelectionTheme();
 
             guideManager = createGuideManager({ canvas });
@@ -22231,8 +27312,26 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             syncSelectionControlInputs();
             syncGuideInputs();
             applySelectionControlTheme({}, { silent: true });
+            loadSidebarLayoutState();
+            applySidebarLayoutState({ persist: false });
+            updateContextualSelectionToolbars();
             fitCanvasToViewport({ preserveCenter: false });
             bindCanvasEvents();
+            if (workspaceViewport) {
+                const handleWorkspaceScroll = () => {
+                    updateContextualSelectionToolbars(getActiveObject());
+                    scheduleFloatingToolbarUpdate();
+                };
+                workspaceViewport.addEventListener('scroll', handleWorkspaceScroll, {
+                    passive: true,
+                });
+                cleanupTasks.push(() => {
+                    workspaceViewport.removeEventListener('scroll', handleWorkspaceScroll);
+                });
+            }
+            addWindowListener('resize', () => {
+                scheduleFloatingToolbarUpdate();
+            });
             updateOrientationButton();
             syncPublishButtonLabel();
             await Promise.all([syncRemoteTemplates(), syncRemoteImages()]);
@@ -22242,31 +27341,16 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 loadInitialSlide();
             }
             let restoredPersistedHistory = false;
-            const attemptRestorePersistedHistory = () => {
+            window.setTimeout(() => {
                 if (!restoredPersistedHistory) {
                     restoredPersistedHistory = restorePersistedState();
                 }
-            };
-            window.setTimeout(() => {
-                attemptRestorePersistedHistory();
             }, 250);
             window.setTimeout(() => {
-                attemptRestorePersistedHistory();
-            }, 1200);
-            window.setTimeout(() => {
-                attemptRestorePersistedHistory();
-            }, 2500);
-            window.setTimeout(() => {
-                attemptRestorePersistedHistory();
-            }, 5000);
-            window.setTimeout(() => {
-                attemptRestorePersistedHistory();
-            }, 7000);
-            window.setTimeout(() => {
-                if (!restoredPersistedHistory && !hasPersistedStateForCurrentRoute()) {
+                if (!restoredPersistedHistory) {
                     saveState();
                 }
-            }, 8000);
+            }, 3000);
             restorePersistedAiPricingSnapshot();
             await restorePersistedAiActionLog();
             window.setTimeout(() => {
@@ -22325,6 +27409,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
     bindCommonEvents();
+    renderEditingAssistant();
+    updateUxDebugState('boot');
     ensureAdvancedFillPanel();
     ensureExportMenu();
     buildSwatches();
@@ -22332,7 +27418,14 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     syncSelectionControlInputs();
     applyCanvasZoom({ preserveCenter: false });
     addWindowListener('resize', () => {
-        applyCanvasZoom();
+        if (isNonHonourProductEditor()) {
+            fitCanvasToViewport({
+                preserveCenter: false,
+                fitToContent: false,
+            });
+        } else {
+            applyCanvasZoom();
+        }
         hideExportMenu();
         positionPicker();
     });

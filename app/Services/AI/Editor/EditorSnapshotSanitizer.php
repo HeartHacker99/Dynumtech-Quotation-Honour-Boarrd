@@ -54,6 +54,11 @@ class EditorSnapshotSanitizer
         return [
             'mode' => $this->string($snapshot['mode'] ?? null),
             'template_id' => $this->nullableInt($snapshot['template_id'] ?? null),
+            'selected_template_id' => $this->nullableInt($snapshot['selected_template_id'] ?? null),
+            'category_id' => $this->nullableInt($snapshot['category_id'] ?? null),
+            'category_slug' => $this->safeIdentifier($snapshot['category_slug'] ?? null),
+            'category_name' => $this->string($snapshot['category_name'] ?? null),
+            'category_data' => is_array($snapshot['category_data'] ?? null) ? $snapshot['category_data'] : [],
             'board_type_key' => $this->string($snapshot['board_type_key'] ?? null),
             'board_style_key' => $this->string($snapshot['board_style_key'] ?? null),
             'finish_key' => $this->string($snapshot['finish_key'] ?? null),

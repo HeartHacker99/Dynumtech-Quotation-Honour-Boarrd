@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" fill="none"><defs>
+    <linearGradient id="trophies_classic_cup_svg_metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d7b44c"/>
+      <stop offset="58%" stop-color="#fff6cf"/>
+      <stop offset="100%" stop-color="#7b5c17"/>
+    </linearGradient>
+    <linearGradient id="trophies_classic_cup_svg_accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#fff6cf" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="trophies_classic_cup_svg_shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="awardGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d8"/>
+      <stop offset="100%" stop-color="#d5ad34"/>
+    </linearGradient>
+    <linearGradient id="emblemGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffdf0"/>
+      <stop offset="100%" stop-color="#d4ae35"/>
+    </linearGradient>
+    <linearGradient id="shieldTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8e79c"/>
+      <stop offset="100%" stop-color="#b98b1d"/>
+    </linearGradient>
+    <linearGradient id="trophyStar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff8da"/>
+      <stop offset="100%" stop-color="#c8a43a"/>
+    </linearGradient>
+    <linearGradient id="crownMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff6cb"/>
+      <stop offset="100%" stop-color="#c79b2e"/>
+    </linearGradient>
+    <linearGradient id="crownTopGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff7d2"/>
+      <stop offset="100%" stop-color="#c99d2b"/>
+    </linearGradient>
+    <radialGradient id="footballBall" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8d8d8"/>
+    </radialGradient>
+    <linearGradient id="crystalSpire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8fd1e9" stop-opacity="0.92"/>
+    </linearGradient>
+    <radialGradient id="spikeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d7eef8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+    <g>
+      <path d="M348 834 H852 L882 904 H318 Z" fill="#7b5c17" opacity="0.35"/>
+      <path d="M406 794 H794 L826 850 H374 Z" fill="#101010"/>
+      <path d="M432 760 H768 L792 804 H408 Z" fill="rgba(255,255,255,0.15)"/>
+      <path d="M600 84 C616 130 634 176 650 232 C660 267 631 298 600 288 C569 298 540 267 550 232 C566 176 584 130 600 84 Z" fill="url(#trophies_classic_cup_svg_metal)" opacity="0.85"/>
+      
+      <path d="M432 220 H768 V378 C768 506 686 620 600 686 C514 620 432 506 432 378 Z" fill="url(#trophies_classic_cup_svg_metal)" stroke="rgba(255,255,255,0.4)" stroke-width="6"/>
+      <path d="M464 246 H736 V362 C736 464 671 558 600 612 C529 558 464 464 464 362 Z" fill="rgba(255,255,255,0.12)"/>
+      <path d="M416 268 C370 268 340 300 340 346 C340 398 376 436 432 436" fill="none" stroke="url(#trophies_classic_cup_svg_metal)" stroke-width="30" stroke-linecap="round"/>
+      <path d="M784 268 C830 268 860 300 860 346 C860 398 824 436 768 436" fill="none" stroke="url(#trophies_classic_cup_svg_metal)" stroke-width="30" stroke-linecap="round"/>
+      <ellipse cx="600" cy="402" rx="106" ry="22" fill="rgba(255,255,255,0.22)"/>
+      <path d="M540 220 C560 182 579 166 600 166 C621 166 640 182 660 220" stroke="rgba(255,255,255,0.46)" stroke-width="10" stroke-linecap="round"/>
+    
+      <path d="M430 794 H770" stroke="rgba(255,255,255,0.2)" stroke-width="8" stroke-linecap="round"/>
+      <path d="M440 238 H760" stroke="rgba(255,255,255,0.12)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M460 310 H740" stroke="rgba(255,255,255,0.14)" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </svg>

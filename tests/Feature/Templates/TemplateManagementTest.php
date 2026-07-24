@@ -3,8 +3,12 @@
 namespace Tests\Feature\Templates;
 
 use App\Models\Quotation;
+use App\Models\Category;
 use App\Models\Template;
 use App\Models\User;
+use Database\Seeders\CategorySeeder;
+use Database\Seeders\MedalPrototypeTemplateSeeder;
+use Database\Seeders\PlaquePrototypeTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -116,6 +120,327 @@ class TemplateManagementTest extends TestCase
             );
     }
 
+    public function test_template_edit_page_exposes_plaque_schema_and_editable_zones_to_admin_ui(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $plaque = Category::query()->firstOrCreate(
+            ['slug' => 'plaque'],
+            [
+                'name' => 'Plaques',
+                'description' => 'Prototype plaque templates.',
+                'sort_order' => 4,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'Prototype Plaque',
+            'category_id' => $plaque->id,
+            'is_global' => true,
+            'template_payload' => ['objects' => []],
+            'template_type' => 'plaque',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'admin_only',
+            'readiness_status' => 'prototype',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'plaque',
+                'editorMode' => 'flat_award_editor',
+                'surface' => [
+                    'width' => 800,
+                    'height' => 520,
+                    'unit' => 'px',
+                ],
+                'safeArea' => [
+                    'x' => 60,
+                    'y' => 50,
+                    'width' => 680,
+                    'height' => 420,
+                ],
+                'engravingArea' => [
+                    'x' => 90,
+                    'y' => 90,
+                    'width' => 620,
+                    'height' => 340,
+                ],
+                'vectorParts' => [
+                    ['key' => 'base', 'type' => 'rect', 'label' => 'Plaque base', 'locked' => true],
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                ],
+                'materialOptions' => ['wood', 'walnut'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+            ],
+        ]);
+
+        $this->actingAs($superAdmin)
+            ->get(route('templates.edit', $template))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Templates/Edit')
+                ->where('categorySchema.plaque.slug', 'plaque')
+                ->where('templateRecord.template_type', 'plaque')
+                ->where('templateRecord.visibility', 'admin_only')
+                ->where('templateRecord.readiness_status', 'prototype')
+                ->where('templateRecord.template_schema.product', 'plaque')
+                ->where('templateRecord.template_payload.objects', [])
+                ->where('templateRecord.template_schema.editableZones.0.key', 'title')
+                ->where('templateRecord.editable_zones.1.key', 'recipient')
+            );
+    }
+
+    public function test_admin_template_update_route_preserves_plaque_schema_and_editable_zones_when_canvas_payload_changes(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $plaque = Category::query()->firstOrCreate(
+            ['slug' => 'plaque'],
+            [
+                'name' => 'Plaques',
+                'description' => 'Prototype plaque templates.',
+                'sort_order' => 4,
+                'is_active' => true,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'Prototype Plaque',
+            'description' => 'Before admin update',
+            'category_id' => $plaque->id,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Prototype Plaque'],
+                    ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Recipient Name'],
+                ],
+            ],
+            'template_type' => 'plaque',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'admin_only',
+            'readiness_status' => 'prototype',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'plaque',
+                'editorMode' => 'flat_award_editor',
+                'surface' => [
+                    'width' => 800,
+                    'height' => 520,
+                    'unit' => 'px',
+                ],
+                'safeArea' => [
+                    'x' => 60,
+                    'y' => 50,
+                    'width' => 680,
+                    'height' => 420,
+                ],
+                'engravingArea' => [
+                    'x' => 90,
+                    'y' => 90,
+                    'width' => 620,
+                    'height' => 340,
+                ],
+                'vectorParts' => [
+                    ['key' => 'base', 'type' => 'rect', 'label' => 'Plaque base', 'locked' => true],
+                    ['key' => 'inner_plate', 'type' => 'rect', 'label' => 'Engraving plate', 'locked' => true],
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                    ['key' => 'message', 'label' => 'Message', 'type' => 'text', 'required' => false],
+                    ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false],
+                    ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false],
+                ],
+                'materialOptions' => ['wood', 'black_wood', 'walnut', 'gold_plate', 'silver_plate'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                ['key' => 'message', 'label' => 'Message', 'type' => 'text', 'required' => false],
+                ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false],
+                ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false],
+            ],
+        ]);
+
+        $response = $this
+            ->actingAs($superAdmin)
+            ->put(route('templates.update', $template), [
+                'name' => 'Prototype Plaque Updated',
+                'description' => 'After admin update',
+                'category_id' => $plaque->id,
+                'template_payload' => json_encode([
+                    'objects' => [
+                        ['type' => 'textbox', 'name' => 'plaque-title', 'text' => 'Updated Admin Title'],
+                        ['type' => 'textbox', 'name' => 'plaque-recipient', 'text' => 'Updated Admin Recipient'],
+                    ],
+                ]),
+            ]);
+
+        $response->assertRedirect(route('templates.index'));
+
+        $template->refresh();
+
+        $this->assertSame('Prototype Plaque Updated', $template->name);
+        $this->assertSame('plaque', $template->template_type);
+        $this->assertSame('flat_award_editor', $template->editor_mode);
+        $this->assertSame('admin_only', $template->visibility);
+        $this->assertSame('prototype', $template->readiness_status);
+        $this->assertSame('Updated Admin Title', data_get($template->template_payload, 'objects.0.text'));
+        $this->assertSame('Updated Admin Recipient', data_get($template->template_payload, 'objects.1.text'));
+        $this->assertSame('plaque', data_get($template->template_schema, 'product'));
+        $this->assertSame('title', data_get($template->template_schema, 'editableZones.0.key'));
+        $this->assertSame('logo', data_get($template->editable_zones, '4.key'));
+    }
+
+    public function test_admin_template_update_route_preserves_medal_schema_and_editable_zones_when_canvas_payload_changes(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $medals = Category::query()->firstOrCreate(
+            ['slug' => 'medals'],
+            [
+                'name' => 'Medals',
+                'description' => 'Prototype medal templates.',
+                'sort_order' => 2,
+                'is_active' => true,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'Round Medal',
+            'description' => 'Before admin update',
+            'category_id' => $medals->id,
+            'template_payload' => [
+                'objects' => [
+                    ['type' => 'rect', 'name' => 'ribbon_left', 'fill' => '#254b8d'],
+                    ['type' => 'rect', 'name' => 'ribbon_right', 'fill' => '#254b8d'],
+                    ['type' => 'ellipse', 'name' => 'medal_body', 'fill' => '#d7b34a'],
+                    ['type' => 'ellipse', 'name' => 'medal_inner_ring', 'fill' => '#f4e4aa'],
+                    ['type' => 'ellipse', 'name' => 'medal_center_badge', 'fill' => '#f6e9bd'],
+                    ['type' => 'rect', 'name' => 'medal_logo_placeholder', 'fill' => '#ffffff'],
+                    ['type' => 'textbox', 'name' => 'medal_logo_label', 'text' => 'Logo Placeholder'],
+                    ['type' => 'textbox', 'name' => 'medal_title', 'text' => 'Award Title'],
+                    ['type' => 'textbox', 'name' => 'medal_recipient', 'text' => 'Recipient Name'],
+                    ['type' => 'textbox', 'name' => 'medal_date', 'text' => 'Date / Year'],
+                ],
+            ],
+            'template_type' => 'medal',
+            'editor_mode' => 'medal_editor',
+            'visibility' => 'public',
+            'readiness_status' => 'production_ready',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'medal',
+                'editorMode' => 'medal_editor',
+                'surface' => [
+                    'width' => 720,
+                    'height' => 760,
+                    'unit' => 'px',
+                ],
+                'safeArea' => [
+                    'x' => 80,
+                    'y' => 120,
+                    'width' => 560,
+                    'height' => 500,
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'medal_title'],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true, 'object_name' => 'medal_recipient'],
+                    ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false, 'object_name' => 'medal_date'],
+                    ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false, 'object_name' => 'medal_logo_placeholder'],
+                    ['key' => 'center_badge', 'label' => 'Center badge', 'type' => 'shape', 'required' => false, 'object_name' => 'medal_center_badge'],
+                ],
+                'materialOptions' => ['gold', 'silver', 'bronze', 'antique-brass'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true, 'object_name' => 'medal_title'],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true, 'object_name' => 'medal_recipient'],
+                ['key' => 'date', 'label' => 'Date / Year', 'type' => 'text', 'required' => false, 'object_name' => 'medal_date'],
+                ['key' => 'logo', 'label' => 'Logo', 'type' => 'logo', 'required' => false, 'object_name' => 'medal_logo_placeholder'],
+                ['key' => 'center_badge', 'label' => 'Center badge', 'type' => 'shape', 'required' => false, 'object_name' => 'medal_center_badge'],
+            ],
+        ]);
+
+        $response = $this
+            ->actingAs($superAdmin)
+            ->put(route('templates.update', $template), [
+                'name' => 'Round Medal Updated',
+                'description' => 'After admin update',
+                'category_id' => $medals->id,
+                'template_payload' => json_encode([
+                    'objects' => [
+                        ['type' => 'rect', 'name' => 'ribbon_left', 'fill' => '#1d3f73'],
+                        ['type' => 'rect', 'name' => 'ribbon_right', 'fill' => '#1d3f73'],
+                        ['type' => 'ellipse', 'name' => 'medal_body', 'fill' => '#c9a437'],
+                        ['type' => 'ellipse', 'name' => 'medal_inner_ring', 'fill' => '#f3de95'],
+                        ['type' => 'ellipse', 'name' => 'medal_center_badge', 'fill' => '#efe0ab'],
+                        ['type' => 'rect', 'name' => 'medal_logo_placeholder', 'fill' => '#ffffff'],
+                        ['type' => 'textbox', 'name' => 'medal_logo_label', 'text' => 'Updated Logo Placeholder'],
+                        ['type' => 'textbox', 'name' => 'medal_title', 'text' => 'Updated Medal Title'],
+                        ['type' => 'textbox', 'name' => 'medal_recipient', 'text' => 'Updated Medal Recipient'],
+                        ['type' => 'textbox', 'name' => 'medal_date', 'text' => '2026'],
+                    ],
+                ]),
+            ]);
+
+        $response->assertRedirect(route('templates.index'));
+
+        $template->refresh();
+
+        $this->assertSame('Round Medal Updated', $template->name);
+        $this->assertSame('medal', $template->template_type);
+        $this->assertSame('medal_editor', $template->editor_mode);
+        $this->assertSame('public', $template->visibility);
+        $this->assertSame('production_ready', $template->readiness_status);
+        $this->assertTrue($template->isPubliclyVisible());
+        $this->assertSame('Updated Medal Title', data_get($template->template_payload, 'objects.7.text'));
+        $this->assertSame('Updated Medal Recipient', data_get($template->template_payload, 'objects.8.text'));
+        $this->assertSame('medal', data_get($template->template_schema, 'product'));
+        $this->assertSame('title', data_get($template->template_schema, 'editableZones.0.key'));
+        $this->assertSame('logo', data_get($template->editable_zones, '3.key'));
+    }
+
+    public function test_admin_templates_page_lists_the_seeded_prototype_plaque_template(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $this->seed(CategorySeeder::class);
+        $this->seed(PlaquePrototypeTemplateSeeder::class);
+
+        $this->actingAs($superAdmin)
+            ->get(route('templates.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Templates/Index')
+                ->where('templates.data.0.name', 'Prototype Engraved Plaque')
+                ->where('templates.data.0.template_type', 'plaque')
+                ->where('templates.data.0.visibility', 'admin_only')
+                ->where('templates.data.0.readiness_status', 'prototype')
+                ->where('templates.data.0.template_payload.objects.0.name', 'plaque-base')
+                ->where('templates.data.0.can_manage', true)
+            );
+    }
+
+    public function test_admin_templates_page_lists_the_seeded_prototype_medal_template(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $this->seed(CategorySeeder::class);
+        $this->seed(MedalPrototypeTemplateSeeder::class);
+
+        $this->actingAs($superAdmin)
+            ->get(route('templates.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Templates/Index')
+                ->where('templates.data', fn ($templates): bool => collect($templates)->contains(fn ($template): bool => $template['name'] === 'Round Medal' && $template['template_type'] === 'medal' && $template['visibility'] === 'public' && $template['readiness_status'] === 'production_ready'))
+            );
+    }
+
     public function test_super_admin_can_store_a_hill_top_template_using_the_canonical_board_style_key(): void
     {
         $superAdmin = User::factory()->superAdmin()->create();
@@ -151,6 +476,87 @@ class TemplateManagementTest extends TestCase
                 ->where('editorConfig.mode', 'template')
                 ->where('editorConfig.aiPlanUrl', route('editor.ai.plan'))
                 ->where('editorConfig.scriptUrl', fn (string $url): bool => str_contains($url, '/assets/editor/runtime.js'))
+            );
+    }
+
+    public function test_template_editor_route_exposes_plaque_metadata_for_plaque_templates(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $plaque = Category::query()->firstOrCreate(
+            ['slug' => 'plaque'],
+            [
+                'name' => 'Plaques',
+                'description' => 'Prototype plaque templates.',
+                'sort_order' => 4,
+                'is_active' => true,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'Prototype Engraved Plaque',
+            'description' => 'Admin-only plaque prototype with editable text and logo zones.',
+            'category_id' => $plaque->id,
+            'template_payload' => ['objects' => []],
+            'template_type' => 'plaque',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'admin_only',
+            'readiness_status' => 'prototype',
+            'is_active' => true,
+            'template_schema' => [
+                'version' => 1,
+                'product' => 'plaque',
+                'editorMode' => 'flat_award_editor',
+                'surface' => [
+                    'width' => 800,
+                    'height' => 520,
+                    'unit' => 'px',
+                ],
+                'safeArea' => [
+                    'x' => 60,
+                    'y' => 50,
+                    'width' => 680,
+                    'height' => 420,
+                ],
+                'engravingArea' => [
+                    'x' => 90,
+                    'y' => 90,
+                    'width' => 620,
+                    'height' => 340,
+                ],
+                'vectorParts' => [
+                    ['key' => 'base', 'type' => 'rect', 'label' => 'Plaque base', 'locked' => true],
+                ],
+                'editableZones' => [
+                    ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                    ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+                ],
+                'materialOptions' => ['wood', 'walnut'],
+                'colorOptions' => [],
+            ],
+            'editable_zones' => [
+                ['key' => 'title', 'label' => 'Award Title', 'type' => 'text', 'required' => true],
+                ['key' => 'recipient', 'label' => 'Recipient Name', 'type' => 'text', 'required' => true],
+            ],
+            'product_options' => [
+                'materialOptions' => ['wood', 'walnut'],
+                'colorOptions' => [],
+            ],
+        ]);
+
+        $this->actingAs($superAdmin)
+            ->get(route('editor.templates.edit', $template))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Editor/Index')
+                ->where('editorConfig.mode', 'template')
+                ->where('editorConfig.initialTemplate.template_type', 'plaque')
+                ->where('editorConfig.initialTemplate.editor_mode', 'flat_award_editor')
+                ->where('editorConfig.initialTemplate.visibility', 'admin_only')
+                ->where('editorConfig.initialTemplate.readiness_status', 'prototype')
+                ->where('editorConfig.initialTemplate.template_schema.product', 'plaque')
+                ->where('editorConfig.initialTemplate.template_schema.editableZones.0.key', 'title')
+                ->where('editorConfig.initialTemplate.editable_zones.1.key', 'recipient')
+                ->where('editorConfig.initialTemplate.product_options.materialOptions.0', 'wood')
             );
     }
 
@@ -384,35 +790,31 @@ class TemplateManagementTest extends TestCase
                 'template_payload' => json_encode(['objects' => []]),
                 'board_type_key' => 'traditional-wooden',
                 'board_style_key' => 'straight-top',
+                'board_size_key' => '1500x1200',
+                'width_mm' => 1500,
+                'height_mm' => 1200,
+                'variant_size_key' => '1500x1200',
+                'variant_size_label' => '1500mm × 1200mm',
                 'default_finish_key' => 'jacobean',
-                'pricing_form' => [
-                    'default_size' => '1500x1200',
-                    'sections' => [
-                        [
-                            'finish_key' => 'jacobean',
-                            'sizes' => [
-                                [
-                                    'key' => '1500x1200',
-                                    'label' => '1500 x 1200',
-                                    'price' => 725.55,
-                                    'is_poa' => false,
-                                ],
-                            ],
-                        ],
-                    ],
-                ],
+                'price' => 725.55,
+                'price_on_application' => false,
             ])
             ->assertRedirect(route('templates.index'));
 
         $template->refresh();
 
-        $this->assertSame(725.55, data_get($template->pricing_data, 'sizes_by_finish.jacobean.1500x1200.price'));
+        $this->assertSame(1500, $template->width_mm);
+        $this->assertSame(1200, $template->height_mm);
+        $this->assertSame('1500x1200', $template->variant_size_key);
+        $this->assertSame('1500mm × 1200mm', $template->variant_size_label);
+        $this->assertSame(725.55, data_get($template->pricing_data, 'sizes.1500x1200.price'));
         $this->assertSame('1500x1200', data_get($template->pricing_data, 'default_size'));
 
         $this->actingAs($superAdmin)
             ->getJson(route('editor.library.templates'))
             ->assertOk()
-            ->assertJsonPath('data.0.pricing_data.sizes_by_finish.jacobean.1500x1200.price', 725.55);
+            ->assertJsonPath('data.0.variant_size_key', '1500x1200')
+            ->assertJsonPath('data.0.price', 725.55);
 
         $this->actingAs($superAdmin)
             ->post(route('quotations.store'), [
@@ -437,7 +839,8 @@ class TemplateManagementTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Quotations/Create')
-                ->where('templates.0.pricing_data.sizes_by_finish.jacobean.1500x1200.price', 725.55)
+                ->where('templates.0.variant_size_key', '1500x1200')
+                ->where('templates.0.price', 725.55)
             );
     }
 }

@@ -35,6 +35,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     let canvas = null;
     let guideManager = null;
     let currentZoom = 0.5;
+    let designWidth = 1920;
+    let designHeight = 1080;
+    let designOrientation = 'landscape';
     let history = [];
     let historyIndex = -1;
     let isRestoring = false;
@@ -119,6 +122,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         activeKey: '',
         activeText: '',
     };
+    const hoverLabelState = {
+        activeKey: '',
+        visible: false,
+    };
     const cropModalState = {
         overlay: null,
         dialog: null,
@@ -152,6 +159,22 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     let advancedFillControlsRoot = null;
     let isBuildingAdvancedFillPanel = false;
     let currentBoardFinishTargetId = '';
+    let lastContextSwitchReason = '';
+    const sidebarLayoutStorageKey =
+        'creative-honour-editor-sidebar-layout:v2';
+    const toolbarState = {
+        lastToolbarAction: '',
+        contextualToolbarVisible: false,
+        floatingToolbarVisible: false,
+        floatingToolbarX: 0,
+        floatingToolbarY: 0,
+    };
+    const ENABLE_CONTEXTUAL_TOOLBAR = false;
+    let floatingToolbarUpdateRafId = null;
+    let floatingToolbarPortalReady = false;
+    let leftSidebarCollapsed = false;
+    let rightSidebarCollapsed = false;
+    let activeToolbarMenu = null;
     const HISTORY_LIMIT = 60;
     const SERIALIZE_PROPS = Array.from(
         new Set([
@@ -194,6 +217,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             'boardFinishRegisteredAt',
             'aiGenerated',
             'generatedByAi',
+            'preview3d',
             'placeholder',
             'sample',
         ]),
@@ -564,7 +588,12 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         honourBoardPricingState.extras,
     );
 
-    if (!honourBoardPricingState.boardTypeKey && currentPublishedTemplate) {
+    if (
+        !honourBoardPricingState.boardTypeKey &&
+        currentPublishedTemplate &&
+        String(currentPublishedTemplate.category_slug || '').trim() ===
+            'honour-boards'
+    ) {
         honourBoardPricingState.boardTypeKey = String(
             currentPublishedTemplate.board_type_key || '',
         );
@@ -662,14 +691,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             description: template.description || '',
             boardTypeKey: template.board_type_key || '',
             boardStyleKey: template.board_style_key || '',
-            boardSizeKey: template.board_size_key || '',
+            boardSizeKey:
+                template.variant_size_key || template.board_size_key || '',
+            widthMm: Number(template.width_mm || 0) || null,
+            heightMm: Number(template.height_mm || 0) || null,
+            variantSizeKey:
+                template.variant_size_key || template.board_size_key || '',
+            variantSizeLabel:
+                template.variant_size_label ||
+                formatBoardSizeLabel(
+                    template.variant_size_key || template.board_size_key || '',
+                ),
             defaultFinishKey: template.default_finish_key || '',
-            pricingData: template.pricing_data || {},
+            price:
+                typeof template.price === 'number'
+                    ? template.price
+                    : Number.isFinite(Number(template.price))
+                        ? Number(template.price)
+                        : null,
+            priceOnApplication: Boolean(template.price_on_application),
+            pricingData: cloneSerializableValue(template.pricing_data || {}),
             hasPersistedPayload: Boolean(template.template_payload),
             prototypeTemplateId: prototypeTemplate?.id || null,
             getCanvasJSON: async (_fabric, options = {}) => {
                 if (template.template_payload) {
-                    return template.template_payload;
+                    return cloneSerializableValue(template.template_payload);
                 }
 
                 // Seeded starter boards can be metadata-only and generated at runtime.
@@ -685,9 +731,89 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     });
                 }
 
-                return template.template_payload;
+                return cloneSerializableValue(template.template_payload);
             },
         };
+    }
+
+    function getMatchingTemplateVariants(options = {}) {
+        const normalizedTypeKey = String(
+            options.boardTypeKey ?? honourBoardPricingState.boardTypeKey ?? '',
+        ).trim();
+        const normalizedStyleKey = String(
+            options.boardStyleKey ?? honourBoardPricingState.boardStyleKey ?? '',
+        ).trim();
+        const requestedFinishKey = String(
+            options.finishKey ?? honourBoardPricingState.finishKey ?? '',
+        ).trim();
+        const normalizedFinishKey = requestedFinishKey
+            ? normalizeBoardFinishKey(requestedFinishKey)
+            : '';
+
+        let candidates = getAvailableTemplates().filter(
+            (template) =>
+                template.boardTypeKey === normalizedTypeKey &&
+                template.boardStyleKey === normalizedStyleKey,
+        );
+
+        if (normalizedFinishKey) {
+            candidates = candidates.filter(
+                (template) =>
+                    normalizeBoardFinishKey(template.defaultFinishKey || '') ===
+                    normalizedFinishKey,
+            );
+        }
+
+        return candidates.sort((left, right) => {
+            const leftWidth = Number(left.widthMm || 0);
+            const rightWidth = Number(right.widthMm || 0);
+            if (leftWidth !== rightWidth) {
+                return leftWidth - rightWidth;
+            }
+
+            const leftHeight = Number(left.heightMm || 0);
+            const rightHeight = Number(right.heightMm || 0);
+            if (leftHeight !== rightHeight) {
+                return leftHeight - rightHeight;
+            }
+
+            return String(
+                left.variantSizeKey || left.boardSizeKey || '',
+            ).localeCompare(
+                String(right.variantSizeKey || right.boardSizeKey || ''),
+            );
+        });
+    }
+
+    function buildTemplateVariantSizeEntries(options = {}) {
+        const variants = getMatchingTemplateVariants(options);
+        const entries = {};
+
+        variants.forEach((template) => {
+            const sizeKey = normalizeBoardSizeKey(
+                template.variantSizeKey || template.boardSizeKey || '',
+            );
+            if (!sizeKey || entries[sizeKey]) {
+                return;
+            }
+
+            entries[sizeKey] = {
+                label:
+                    template.variantSizeLabel ||
+                    formatBoardSizeLabel(sizeKey),
+                price: template.priceOnApplication
+                    ? 'POA'
+                    : Number.isFinite(Number(template.price))
+                        ? Number(template.price)
+                        : 'POA',
+                templateId: template.id,
+                widthMm: Number(template.widthMm || 0) || null,
+                heightMm: Number(template.heightMm || 0) || null,
+                priceOnApplication: Boolean(template.priceOnApplication),
+            };
+        });
+
+        return entries;
     }
 
     async function syncRemoteTemplates() {
@@ -807,6 +933,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     const BOARD_FINISH_CANONICAL_KEYS = [
+        'clear',
+        'frosted-green-edge',
         'light-oak',
         'mid-oak',
         'dark-oak',
@@ -825,6 +953,14 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     );
 
     const BOARD_FINISH_ALIAS_MAP = {
+        clear: 'clear',
+        glass: 'clear',
+        'clear glass': 'clear',
+        'glass clear': 'clear',
+        'frosted green edge': 'frosted-green-edge',
+        'frosted-green-edge': 'frosted-green-edge',
+        frosted: 'frosted-green-edge',
+        'green edge': 'frosted-green-edge',
         'light oak': 'light-oak',
         'wood-light': 'light-oak',
         wood_light: 'light-oak',
@@ -846,18 +982,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     };
 
     const BOARD_FINISH_LABELS = {
+        clear: 'Clear',
+        'frosted-green-edge': 'Frosted / Green Edge',
         'light-oak': 'Light Oak',
         'mid-oak': 'Mid Oak finish',
         'dark-oak': 'Dark Oak finish',
     };
 
-    function normalizeBoardFinishKey(value) {
+    function getDefaultBoardFinishKeyForBoardType(boardTypeKey = honourBoardPricingState.boardTypeKey) {
+        const normalizedBoardType = String(boardTypeKey || '').trim().toLowerCase();
+
+        if (normalizedBoardType === 'glass-effect') {
+            return 'clear';
+        }
+
+        return 'light-oak';
+    }
+
+    function normalizeBoardFinishKey(value, boardTypeKey = honourBoardPricingState.boardTypeKey) {
         const normalized = String(value || '')
             .trim()
             .toLowerCase();
 
         if (!normalized) {
-            return 'light-oak';
+            return getDefaultBoardFinishKeyForBoardType(boardTypeKey);
         }
 
         if (BOARD_FINISH_CANONICAL_KEYS.includes(normalized)) {
@@ -875,11 +1023,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         return (
             BOARD_FINISH_ALIAS_MAP[normalized] ||
             BOARD_FINISH_ALIAS_MAP[compact] ||
+            (normalized.includes('clear') || normalized.includes('glass')
+                ? 'clear'
+                : null) ||
+            (normalized.includes('frost')
+                ? 'frosted-green-edge'
+                : null) ||
             (normalized.includes('dark') || normalized.includes('jacobean')
                     ? 'dark-oak'
                     : normalized.includes('mid') || normalized.includes('oak')
                         ? 'mid-oak'
-                        : 'light-oak')
+                        : getDefaultBoardFinishKeyForBoardType(boardTypeKey))
         );
     }
 
@@ -931,6 +1085,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             return BOARD_FINISH_ALIAS_MAP[compact];
         }
 
+        if (normalized.includes('clear') || normalized.includes('glass')) return 'clear';
+        if (normalized.includes('frost')) return 'frosted-green-edge';
         if (/\b(light|natural)\b/.test(normalized)) return 'light-oak';
         if (/\b(mid|medium)\b/.test(normalized)) return 'mid-oak';
         if (/\b(dark|jacobean)\b/.test(normalized)) return 'dark-oak';
@@ -1065,7 +1221,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (jsonDetected) return jsonDetected;
         if (templateDetected) return templateDetected;
 
-        return 'light-oak';
+        return getDefaultBoardFinishKeyForBoardType();
     }
 
     function getPricingFinishEntries(pricingData = getPricingData()) {
@@ -1170,22 +1326,24 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         finishKey,
         pricingData = getPricingData(),
         fallbackKey = '',
+        boardTypeKey = honourBoardPricingState.boardTypeKey,
     ) {
         const desiredCanonicalKey = normalizeBoardFinishKey(
-            finishKey || fallbackKey || 'light-oak',
+            finishKey || fallbackKey || getDefaultBoardFinishKeyForBoardType(boardTypeKey),
+            boardTypeKey,
         );
         const availableKeys = getAvailablePricingFinishKeys(pricingData);
 
         for (const availableKey of availableKeys) {
             if (
-                normalizeBoardFinishKey(availableKey) === desiredCanonicalKey
+                normalizeBoardFinishKey(availableKey, boardTypeKey) === desiredCanonicalKey
             ) {
                 return availableKey;
             }
         }
 
-        if (desiredCanonicalKey === 'light-oak') {
-            return 'light-oak';
+        if (desiredCanonicalKey === getDefaultBoardFinishKeyForBoardType(boardTypeKey)) {
+            return desiredCanonicalKey;
         }
 
         return finishKey || fallbackKey || desiredCanonicalKey;
@@ -1199,21 +1357,25 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const requestedRawFinishKey = String(
             options.finishKey ?? honourBoardPricingState.finishKey ?? '',
         ).trim();
+        const boardTypeKey =
+            String(options.boardTypeKey || honourBoardPricingState.boardTypeKey || '').trim() ||
+            honourBoardPricingState.boardTypeKey;
         const requestedCanonicalFinishKey = requestedRawFinishKey
-            ? normalizeBoardFinishKey(requestedRawFinishKey)
+            ? normalizeBoardFinishKey(requestedRawFinishKey, boardTypeKey)
             : null;
         const activeCanonicalFromExtras =
             getActiveBoardFinishCanonicalFromExtras(sourceExtras);
         const nextCanonicalFinishKey =
-            requestedCanonicalFinishKey === 'light-oak'
-                ? 'light-oak'
+            requestedCanonicalFinishKey === getDefaultBoardFinishKeyForBoardType(boardTypeKey)
+                ? getDefaultBoardFinishKeyForBoardType(boardTypeKey)
                 : requestedCanonicalFinishKey ||
                   activeCanonicalFromExtras ||
-                  'light-oak';
+                  getDefaultBoardFinishKeyForBoardType(boardTypeKey);
         const nextRawFinishKey = resolveBoardFinishRawKey(
             nextCanonicalFinishKey,
             pricingData,
             requestedRawFinishKey,
+            boardTypeKey,
         );
         const nextExtras = { ...sourceExtras };
 
@@ -1221,7 +1383,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             delete nextExtras[extraKey];
         });
 
-        if (nextCanonicalFinishKey !== 'light-oak') {
+        if (nextCanonicalFinishKey !== getDefaultBoardFinishKeyForBoardType(boardTypeKey)) {
             const activeExtraKey = getBoardFinishExtraKey(
                 nextCanonicalFinishKey,
             );
@@ -1693,11 +1855,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         const normalizedSizeKey = normalizeBoardSizeKey(sizeKey);
-        const candidates = getAvailableTemplates().filter(
-            (template) =>
-                template.boardTypeKey === normalizedTypeKey &&
-                template.boardStyleKey === normalizedStyleKey,
-        );
+        const candidates = getMatchingTemplateVariants({
+            boardTypeKey: normalizedTypeKey,
+            boardStyleKey: normalizedStyleKey,
+            finishKey: options.finishKey,
+        });
 
         if (!candidates.length) {
             return null;
@@ -1706,7 +1868,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (normalizedSizeKey) {
             const exactMatch = candidates.find(
                 (template) =>
-                    normalizeBoardSizeKey(template.boardSizeKey) ===
+                    normalizeBoardSizeKey(
+                        template.variantSizeKey || template.boardSizeKey,
+                    ) ===
                     normalizedSizeKey,
             );
 
@@ -1715,10 +1879,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
         }
 
+        if (!normalizedSizeKey) {
+            return candidates[0] || null;
+        }
+
         if (options.allowLegacyFallback) {
             return (
                 candidates.find(
-                    (template) => !normalizeBoardSizeKey(template.boardSizeKey),
+                    (template) =>
+                        !normalizeBoardSizeKey(
+                            template.variantSizeKey || template.boardSizeKey,
+                        ),
                 ) || null
             );
         }
@@ -1737,6 +1908,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             boardStyleKey,
             sizeKey,
             {
+                finishKey:
+                    options.finishKey ?? honourBoardPricingState.finishKey,
                 allowLegacyFallback: options.allowLegacyFallback === true,
             },
         );
@@ -1772,7 +1945,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             ) ||
             remoteTemplateEntries.find(
                 (template) =>
@@ -1857,26 +2033,16 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function resolveSizeEntries() {
-        const pricingData = getPricingData();
-        if (
-            pricingData.sizes &&
-            typeof pricingData.sizes === 'object' &&
-            Object.keys(pricingData.sizes).length
-        ) {
-            return pricingData.sizes;
+        const templateVariantEntries = buildTemplateVariantSizeEntries({
+            boardTypeKey: honourBoardPricingState.boardTypeKey,
+            boardStyleKey: honourBoardPricingState.boardStyleKey,
+            finishKey: honourBoardPricingState.finishKey,
+        });
+
+        if (Object.keys(templateVariantEntries).length) {
+            return templateVariantEntries;
         }
-
-        const sizesByFinish = pricingData.sizes_by_finish || null;
-
-        if (sizesByFinish && typeof sizesByFinish === 'object') {
-            return (
-                sizesByFinish[honourBoardPricingState.finishKey] ||
-                Object.values(sizesByFinish)[0] ||
-                {}
-            );
-        }
-
-        return pricingData.sizes || {};
+        return {};
     }
 
     function resolvePreferredSizeKey(sizes) {
@@ -1904,6 +2070,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function resolveQuoteTotals() {
         const pricingData = getPricingData();
+        const selectedTemplate = getSelectedTemplatePricing();
         const sizeEntries = resolveSizeEntries();
         const size = sizeEntries[honourBoardPricingState.sizeKey] || null;
         const effectiveExtras = getEffectiveExtrasState();
@@ -1943,8 +2110,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const deliveryTotal = deliveryOption
             ? Number(deliveryOption.price || 0)
             : 0;
+        const selectedTemplatePrice = selectedTemplate
+            ? Number(selectedTemplate.price || 0)
+            : 0;
+        const selectedTemplateIsPOA = Boolean(
+            selectedTemplate?.priceOnApplication,
+        );
         const baseTotal =
-            size && size.price !== 'POA' ? Number(size.price || 0) : 0;
+            size && size.price !== 'POA'
+                ? Number(size.price || 0)
+                : (!size && selectedTemplatePrice > 0
+                    ? selectedTemplatePrice
+                    : 0);
 
         return {
             pricingData,
@@ -1953,7 +2130,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             extrasTotal,
             deliveryOption,
             deliveryTotal,
-            isPOA: size && size.price === 'POA',
+            isPOA: size ? size.price === 'POA' : selectedTemplateIsPOA,
             total:
                 size && size.price === 'POA'
                     ? null
@@ -6597,14 +6774,51 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function buildAiSnapshot() {
         const index = buildAiObjectIndex();
         const availableFinishes = collectAiAvailableFinishKeys();
+        const currentTemplateCategory = currentPublishedTemplate?.category || currentPublishedTemplate?.category_slug || '';
+        const aiTemplateCategorySlug = String(
+            currentPublishedTemplate?.category_slug ||
+                currentTemplateCategory ||
+                currentTemplateCategorySlug ||
+                editorConfig.draftTemplate?.category_slug ||
+                '',
+        ).trim();
+        const isHonourBoardsTemplate = aiTemplateCategorySlug === 'honour-boards';
+        const selectedTemplate = currentPublishedTemplate
+            ? {
+                id: currentPublishedTemplate.id || null,
+                name: currentPublishedTemplate.name || '',
+                description: currentPublishedTemplate.description || '',
+                category_id: currentPublishedTemplate.category_id || null,
+                category_slug: String(currentPublishedTemplate.category_slug || currentTemplateCategory || '').trim() || '',
+                category_name: String(currentPublishedTemplate.category_name || '').trim() || '',
+                category_data: cloneAiSessionData(currentPublishedTemplate.category_data || editorConfig.initialTemplate?.category_data || editorConfig.draftTemplate?.category_data || {}),
+                board_type_key: isHonourBoardsTemplate ? honourBoardPricingState.boardTypeKey || '' : null,
+                board_style_key: isHonourBoardsTemplate ? honourBoardPricingState.boardStyleKey || '' : null,
+                board_size_key: isHonourBoardsTemplate ? honourBoardPricingState.sizeKey || '' : null,
+                default_finish_key: isHonourBoardsTemplate ? honourBoardPricingState.finishKey || '' : null,
+                variant_size_key: currentPublishedTemplate.variant_size_key || null,
+                variant_size_label: currentPublishedTemplate.variant_size_label || null,
+                price: typeof currentPublishedTemplate.price === 'number'
+                    ? currentPublishedTemplate.price
+                    : Number.isFinite(Number(currentPublishedTemplate.price))
+                        ? Number(currentPublishedTemplate.price)
+                        : null,
+                price_on_application: Boolean(currentPublishedTemplate.price_on_application),
+            }
+            : null;
 
         return {
             mode: editorConfig.mode || 'slide',
             template_id: resolveActivePersistedTemplateId(),
-            board_type_key: honourBoardPricingState.boardTypeKey || '',
-            board_style_key: honourBoardPricingState.boardStyleKey || '',
-            finish_key: honourBoardPricingState.finishKey || '',
-            size_key: honourBoardPricingState.sizeKey || '',
+            selected_template_id: resolveActivePersistedTemplateId(),
+            category_id: currentPublishedTemplate?.category_id || editorConfig.draftTemplate?.category_id || null,
+            category_slug: aiTemplateCategorySlug,
+            category_name: String(currentPublishedTemplate?.category_name || editorConfig.draftTemplate?.category_name || '').trim() || '',
+            category_data: cloneAiSessionData(currentPublishedTemplate?.category_data || editorConfig.initialTemplate?.category_data || editorConfig.draftTemplate?.category_data || {}),
+            board_type_key: isHonourBoardsTemplate ? honourBoardPricingState.boardTypeKey || '' : null,
+            board_style_key: isHonourBoardsTemplate ? honourBoardPricingState.boardStyleKey || '' : null,
+            finish_key: isHonourBoardsTemplate ? honourBoardPricingState.finishKey || '' : null,
+            size_key: isHonourBoardsTemplate ? honourBoardPricingState.sizeKey || '' : null,
             available_finishes: availableFinishes,
             delivery_option_id: honourBoardPricingState.deliveryOptionId
                 ? Number(honourBoardPricingState.deliveryOptionId)
@@ -6616,6 +6830,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             object_index_summary: getAiObjectIndexSummary(index),
             text_objects: getAiTextObjectsSummary(),
             shape_objects: getAiShapeObjectsSummary(),
+            selected_template: selectedTemplate,
         };
     }
 
@@ -7066,6 +7281,22 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             return;
         }
 
+        if (type === 'ellipse' || type === 'circle') {
+            const rx = Math.max(0, Math.min(Number(shapePayload?.rx || width / 2), width / 2));
+            const ry = Math.max(0, Math.min(Number(shapePayload?.ry || height / 2), height / 2));
+            if (typeof context.ellipse === 'function') {
+                context.ellipse(width / 2, height / 2, rx || width / 2, ry || height / 2, 0, 0, Math.PI * 2);
+            } else {
+                context.save();
+                context.translate(width / 2, height / 2);
+                context.scale(rx || width / 2, ry || height / 2);
+                context.arc(0, 0, 1, 0, Math.PI * 2);
+                context.restore();
+            }
+            context.closePath();
+            return;
+        }
+
         const rx = Number(shapePayload?.rx || 0);
         const ry = Number(shapePayload?.ry || rx || 0);
         const radius = Math.max(0, Math.min(rx || ry || 0, width / 2, height / 2));
@@ -7087,8 +7318,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
 
-    async function buildThreePreviewTextureDataUrl(boardObject, captureBounds, shapePayload) {
+    async function buildThreePreviewTextureDataUrl(boardObject, captureBounds, shapePayload, options = {}) {
         if (!canvas || !captureBounds) return null;
+        const shouldApplyWatermark = options.applyWatermark !== false;
 
         const previousActiveObject =
             typeof canvas.getActiveObject === 'function'
@@ -7145,21 +7377,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const sourceContext = source.getContext('2d');
             if (!sourceContext) return null;
 
-            const watermarkBounds = {
-                left: 0,
-                top: 0,
-                width: source.width,
-                height: source.height,
-            };
+            if (shouldApplyWatermark) {
+                const watermarkBounds = {
+                    left: 0,
+                    top: 0,
+                    width: source.width,
+                    height: source.height,
+                };
 
-            await drawWatermarkGrid(
-                sourceContext,
-                source.width,
-                source.height,
-                watermarkBounds,
-                null,
-                'editor',
-            );
+                await drawWatermarkGrid(
+                    sourceContext,
+                    source.width,
+                    source.height,
+                    watermarkBounds,
+                    null,
+                    'editor',
+                );
+            }
 
             if (!shapePayload) {
                 return source.toDataURL('image/png');
@@ -7213,7 +7447,499 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         };
     }
 
+    const OBJECT_DRIVEN_THREE_CATEGORY_SLUGS = new Set([
+        'medals',
+        'plaque',
+        'trophies',
+        'awards',
+    ]);
+    const OBJECT_DRIVEN_THREE_TEMPLATE_TYPES = new Set([
+        'medal',
+        'plaque',
+        'trophy',
+        'award',
+        'corporate_award',
+    ]);
+
+    function isObjectDrivenThreePreviewTemplate() {
+        const categorySlug = String(
+            currentTemplateCategorySlug ||
+                currentPublishedTemplate?.category_slug ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+        const templateType = String(
+            currentPublishedTemplate?.template_type ||
+                currentPublishedTemplate?.templateType ||
+                '',
+        )
+            .trim()
+            .toLowerCase();
+
+        return (
+            OBJECT_DRIVEN_THREE_CATEGORY_SLUGS.has(categorySlug) ||
+            OBJECT_DRIVEN_THREE_TEMPLATE_TYPES.has(templateType)
+        );
+    }
+
+    function getPreview3DMetadata(object, index = 0) {
+        const preview3d =
+            object && typeof object.preview3d === 'object' && object.preview3d
+                ? object.preview3d
+                : {};
+        const type = String(object?.type || '').toLowerCase();
+        const name = String(object?.name || '').toLowerCase();
+        const inferredRole = (() => {
+            if (type === 'textbox' || type === 'text' || type === 'i-text') {
+                return 'text';
+            }
+            if (type === 'image') {
+                return 'logo';
+            }
+            if (name.includes('helper') || name.includes('label')) {
+                return 'helper';
+            }
+            if (name.includes('logo')) {
+                return 'logo';
+            }
+            if (name.includes('plate') || name.includes('panel')) {
+                return 'plate';
+            }
+            if (
+                name.includes('body') ||
+                name.includes('base') ||
+                name.includes('cup') ||
+                name.includes('medal') ||
+                name.includes('trophy') ||
+                name.includes('award') ||
+                name.includes('plaque')
+            ) {
+                return 'body';
+            }
+            return 'decoration';
+        })();
+        const role = String(preview3d.role || inferredRole).trim() || inferredRole;
+        const depth = Number.isFinite(Number(preview3d.depth))
+            ? Number(preview3d.depth)
+            : role === 'body'
+                ? 10
+                : role === 'plate'
+                    ? 4
+                    : role === 'text'
+                        ? 0.4
+                        : role === 'logo'
+                            ? 1
+                            : 0.5;
+        const material = String(
+            preview3d.material ||
+                (role === 'body'
+                    ? 'metal'
+                    : role === 'plate'
+                        ? 'engraving'
+                        : role === 'text'
+                            ? 'engraving'
+                            : role === 'logo'
+                                ? 'decal'
+                                : type === 'image'
+                                    ? 'decal'
+                                    : 'decal'),
+        ).trim();
+        const layer = Number.isFinite(Number(preview3d.layer))
+            ? Number(preview3d.layer)
+            : role === 'body'
+                ? 1
+                : role === 'decoration'
+                    ? 3
+                : role === 'plate'
+                    ? 2
+                    : role === 'logo'
+                        ? 4
+                : role === 'text'
+                            ? 5
+                            : 99;
+        const render =
+            typeof preview3d.render === 'boolean'
+                ? preview3d.render
+                : inferredRole === 'helper'
+                    ? false
+                    : true;
+
+        return {
+            role,
+            depth,
+            material,
+            layer,
+            render,
+            source: preview3d,
+            index,
+        };
+    }
+
+    function getObjectDrivenSceneMetrics(sourceCanvasWidth, sourceCanvasHeight) {
+        const sourceWidth = Math.max(1, Number(sourceCanvasWidth || 0));
+        const sourceHeight = Math.max(1, Number(sourceCanvasHeight || 0));
+        const aspect = sourceWidth / sourceHeight;
+        const sceneHeight = aspect >= 1 ? 2.95 : 3.25;
+        const sceneWidth = sceneHeight * aspect;
+        const sceneScale = sceneHeight / sourceHeight;
+        const smallLayerGap = Math.max(sceneScale * 0.28, 0.0012);
+
+        return {
+            sourceWidth,
+            sourceHeight,
+            aspect,
+            sceneWidth,
+            sceneHeight,
+            sceneScale,
+            smallLayerGap,
+        };
+    }
+
+    function mapFabricObjectToSceneCoordinates(object, index, metrics, preview3d) {
+        const fabricLeft = Number(object?.left || 0);
+        const fabricTop = Number(object?.top || 0);
+        const scaleX = Number(object?.scaleX || 1);
+        const scaleY = Number(object?.scaleY || 1);
+        const angle = Number(object?.angle || 0);
+        const fabricWidth = Math.max(1, Number(object?.width || 0) * scaleX);
+        const fabricHeight = Math.max(1, Number(object?.height || 0) * scaleY);
+        const center = typeof object?.getCenterPoint === 'function'
+            ? object.getCenterPoint()
+            : {
+                x: fabricLeft + fabricWidth / 2,
+                y: fabricTop + fabricHeight / 2,
+            };
+        const sceneX = (Number(center?.x || 0) - metrics.sourceWidth / 2) * metrics.sceneScale;
+        const sceneY = (metrics.sourceHeight / 2 - Number(center?.y || 0)) * metrics.sceneScale;
+        const sceneZ = Number(preview3d.layer || 0) * metrics.smallLayerGap;
+        const sceneWidth = fabricWidth * metrics.sceneScale;
+        const sceneHeight = fabricHeight * metrics.sceneScale;
+
+        return {
+            name: String(object?.name || object?.id || `object-${index + 1}`),
+            type: String(object?.type || 'rect'),
+            fabricLeft,
+            fabricTop,
+            fabricWidth,
+            fabricHeight,
+            scaleX,
+            scaleY,
+            angle,
+            sceneX,
+            sceneY,
+            sceneZ,
+            sceneWidth,
+            sceneHeight,
+        };
+    }
+
+    function serializeObjectDrivenPreviewShape(object) {
+        if (!object) return null;
+
+        const type = String(object.type || '').toLowerCase();
+
+        if (type === 'ellipse' || type === 'circle') {
+            const rect =
+                typeof object.getBoundingRect === 'function'
+                    ? object.getBoundingRect(true, true)
+                    : null;
+            const width = Math.max(1, Number(rect?.width || object.width || 0));
+            const height = Math.max(1, Number(rect?.height || object.height || 0));
+
+            return {
+                type: 'ellipse',
+                width,
+                height,
+                rx: Number(object.rx || width / 2),
+                ry: Number(object.ry || height / 2),
+            };
+        }
+
+        if (type === 'polygon' && Array.isArray(object.points) && object.points.length) {
+            const points = object.points.map((point) => ({
+                x: Number(point.x || 0),
+                y: Number(point.y || 0),
+            }));
+            const minX = Math.min(...points.map((point) => point.x));
+            const minY = Math.min(...points.map((point) => point.y));
+            const maxX = Math.max(...points.map((point) => point.x));
+            const maxY = Math.max(...points.map((point) => point.y));
+
+            return {
+                type: 'polygon',
+                width: Math.max(1, maxX - minX),
+                height: Math.max(1, maxY - minY),
+                points: points.map((point) => ({
+                    x: point.x - minX,
+                    y: point.y - minY,
+                })),
+            };
+        }
+
+        if (type === 'path' && Array.isArray(object.path) && object.path.length) {
+            const segments = object.path
+                .map((segment) => (Array.isArray(segment) ? [...segment] : null))
+                .filter(Boolean);
+            const coords = [];
+
+            segments.forEach((segment) => {
+                for (let i = 1; i < segment.length; i += 2) {
+                    const x = Number(segment[i]);
+                    const y = Number(segment[i + 1]);
+                    if (Number.isFinite(x) && Number.isFinite(y)) {
+                        coords.push({ x, y });
+                    }
+                }
+            });
+
+            if (coords.length) {
+                const minX = Math.min(...coords.map((point) => point.x));
+                const minY = Math.min(...coords.map((point) => point.y));
+                const maxX = Math.max(...coords.map((point) => point.x));
+                const maxY = Math.max(...coords.map((point) => point.y));
+
+                return {
+                    type: 'path',
+                    width: Math.max(1, maxX - minX),
+                    height: Math.max(1, maxY - minY),
+                    path: segments.map((segment) => {
+                        const next = [...segment];
+                        for (let i = 1; i < next.length; i += 2) {
+                            next[i] = Number(next[i]) - minX;
+                            next[i + 1] = Number(next[i + 1]) - minY;
+                        }
+                        return next;
+                    }),
+                };
+            }
+        }
+
+        const rect =
+            typeof object.getBoundingRect === 'function'
+                ? object.getBoundingRect(true, true)
+                : null;
+        const width = Math.max(1, Number(rect?.width || object.width || 0));
+        const height = Math.max(1, Number(rect?.height || object.height || 0));
+
+        return {
+            type: 'rect',
+            width,
+            height,
+            rx: Number(object.rx || object.radius || 0),
+            ry: Number(object.ry || object.radius || 0),
+        };
+    }
+
+    async function buildObjectDrivenThreePreviewLayer(object, index, metrics) {
+        if (!object || object.visible === false) {
+            return null;
+        }
+
+        const preview3d = getPreview3DMetadata(object, index);
+        if (!preview3d.render) {
+            return null;
+        }
+
+        const bounds = getObjectBounds(object, true) || {
+            left: Number(object.left || 0),
+            top: Number(object.top || 0),
+            width: Math.max(1, Number(object.width || 0) * Number(object.scaleX || 1)),
+            height: Math.max(1, Number(object.height || 0) * Number(object.scaleY || 1)),
+        };
+        const scene = mapFabricObjectToSceneCoordinates(object, index, metrics, preview3d);
+        const shape = serializeObjectDrivenPreviewShape(object);
+        const textureDataUrl = await buildThreePreviewTextureDataUrl(
+            object,
+            bounds,
+            shape,
+            { applyWatermark: false },
+        );
+
+        return {
+            name: scene.name,
+            type: scene.type,
+            fabricIndex: index,
+            role: preview3d.role,
+            material: preview3d.material,
+            depth: preview3d.depth,
+            layer: preview3d.layer,
+            fabricLeft: scene.fabricLeft,
+            fabricTop: scene.fabricTop,
+            fabricWidth: scene.fabricWidth,
+            fabricHeight: scene.fabricHeight,
+            scaleX: scene.scaleX,
+            scaleY: scene.scaleY,
+            angle: scene.angle,
+            sceneX: scene.sceneX,
+            sceneY: scene.sceneY,
+            sceneZ: scene.sceneZ,
+            sceneWidth: scene.sceneWidth,
+            sceneHeight: scene.sceneHeight,
+            left: Number(bounds.left || 0),
+            top: Number(bounds.top || 0),
+            width: Number(bounds.width || 1),
+            height: Number(bounds.height || 1),
+            fill: String(object.fill || ''),
+            stroke: String(object.stroke || ''),
+            strokeWidth: Number(object.strokeWidth || 0),
+            rx: Number(object.rx || object.radius || 0),
+            ry: Number(object.ry || object.radius || 0),
+            shape,
+            textureDataUrl,
+            preview3d: cloneSerializableValue(preview3d.source || {}),
+        };
+    }
+
+    function setObjectDrivenThreePreviewDebugState({
+        enabled,
+        sourceCanvasWidth,
+        sourceCanvasHeight,
+        objects = [],
+        renderedObjects = [],
+    }) {
+        window.__creativeHonourObject3DDebug = {
+            enabled: Boolean(enabled),
+            cameraType: Boolean(enabled) ? 'orthographic' : 'perspective',
+            activeTemplateType: String(
+                currentPublishedTemplate?.template_type ||
+                    currentTemplateCategorySlug ||
+                    '',
+            ),
+            activeEditorMode: String(
+                currentPublishedTemplate?.editor_mode ||
+                    editorConfig.mode ||
+                    '',
+            ),
+            sourceCanvasWidth: Number(sourceCanvasWidth || 0),
+            sourceCanvasHeight: Number(sourceCanvasHeight || 0),
+            objectCount: objects.length,
+            renderedObjectCount: renderedObjects.length,
+            skippedObjectCount: Math.max(0, objects.length - renderedObjects.length),
+            objects: renderedObjects.map((object) => ({
+                name: object.name,
+                type: object.type,
+                fabricIndex: object.fabricIndex,
+                fabricLeft: object.fabricLeft,
+                fabricTop: object.fabricTop,
+                fabricWidth: object.fabricWidth,
+                fabricHeight: object.fabricHeight,
+                scaleX: object.scaleX,
+                scaleY: object.scaleY,
+                angle: object.angle,
+                sceneX: object.sceneX,
+                sceneY: object.sceneY,
+                sceneZ: object.sceneZ,
+                sceneWidth: object.sceneWidth,
+                sceneHeight: object.sceneHeight,
+                role: object.role,
+                material: object.material,
+                depth: object.depth,
+                layer: object.layer,
+                render: object.preview3d?.render !== false,
+            })),
+        };
+    }
+
+    async function buildObjectDrivenThreePreviewPayload() {
+        if (!canvas) {
+            setObjectDrivenThreePreviewDebugState({
+                enabled: true,
+                sourceCanvasWidth: 0,
+                sourceCanvasHeight: 0,
+            });
+            return null;
+        }
+
+        const sourceCanvasWidth = Number(
+            typeof canvas.getWidth === 'function' ? canvas.getWidth() : canvas.width || 0,
+        );
+        const sourceCanvasHeight = Number(
+            typeof canvas.getHeight === 'function' ? canvas.getHeight() : canvas.height || 0,
+        );
+        const sceneMetrics = getObjectDrivenSceneMetrics(sourceCanvasWidth, sourceCanvasHeight);
+        const allObjects = typeof canvas.getObjects === 'function' ? canvas.getObjects() : [];
+        const eligibleObjects = allObjects
+            .map((object, originalIndex) => ({ object, originalIndex }))
+            .filter(
+                ({ object }) =>
+                    object &&
+                    object.visible !== false &&
+                    object.excludeFromExport !== true,
+            );
+        const sortedObjects = eligibleObjects
+            .slice()
+            .sort((a, b) => {
+                const aMeta = getPreview3DMetadata(a.object, a.originalIndex);
+                const bMeta = getPreview3DMetadata(b.object, b.originalIndex);
+                if (aMeta.layer !== bMeta.layer) {
+                    return aMeta.layer - bMeta.layer;
+                }
+                return a.originalIndex - b.originalIndex;
+            });
+
+        const renderedObjects = [];
+        for (let index = 0; index < sortedObjects.length; index += 1) {
+            const entry = sortedObjects[index];
+            const layer = await buildObjectDrivenThreePreviewLayer(
+                entry.object,
+                entry.originalIndex,
+                sceneMetrics,
+            );
+            if (layer) {
+                renderedObjects.push(layer);
+            }
+        }
+
+        setObjectDrivenThreePreviewDebugState({
+            enabled: true,
+            sourceCanvasWidth,
+            sourceCanvasHeight,
+            objects: eligibleObjects,
+            renderedObjects,
+        });
+
+        return {
+            mode: 'object-driven',
+            title: String(
+                currentPublishedTemplate?.name ||
+                    currentPublishedSlide?.name ||
+                    'Object Driven 3D Preview',
+            ),
+            sourceCanvasWidth,
+            sourceCanvasHeight,
+            sceneWidth: sceneMetrics.sceneWidth,
+            sceneHeight: sceneMetrics.sceneHeight,
+            sceneScale: sceneMetrics.sceneScale,
+            cameraType: 'orthographic',
+            backgroundColor: String(
+                canvas?.backgroundColor ||
+                    currentPublishedTemplate?.backgroundColor ||
+                    '#f4ead9',
+            ),
+            objects: renderedObjects,
+        };
+    }
+
     async function buildThreePreviewPayload() {
+        if (isObjectDrivenThreePreviewTemplate()) {
+            return buildObjectDrivenThreePreviewPayload();
+        }
+
+        setObjectDrivenThreePreviewDebugState({
+            enabled: false,
+            sourceCanvasWidth:
+                canvas && typeof canvas.getWidth === 'function'
+                    ? canvas.getWidth()
+                    : 0,
+            sourceCanvasHeight:
+                canvas && typeof canvas.getHeight === 'function'
+                    ? canvas.getHeight()
+                    : 0,
+            objects: [],
+            renderedObjects: [],
+        });
+
         const boardObject = getThreePreviewBoardSourceObject();
         const captureBounds = buildThreePreviewCaptureBounds(boardObject);
 
@@ -7235,6 +7961,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         return {
+            mode: 'board',
             title: String(currentPublishedTemplate?.name || currentPublishedSlide?.name || 'Honour Board 3D Preview'),
             textureDataUrl,
             shape,
@@ -7802,6 +8529,102 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             .filter(Boolean).length;
     }
 
+    function isColumnSubtitleTextObject(object) {
+        if (!object) return false;
+
+        const name = String(object.name || object.aiTarget || '');
+        const role = String(object.editorRole || object.aiRole || object.semanticType || '');
+        const text = String(object.text || '').trim();
+
+        return (
+            /^column-heading-\d+$/i.test(name) ||
+            role === 'column-heading' ||
+            /^Sub Title [A-E]$/i.test(text)
+        );
+    }
+
+    function collectTextStyleFills(styles) {
+        const fills = [];
+
+        if (Array.isArray(styles)) {
+            styles.forEach((range) => {
+                const fill = range?.style?.fill;
+                if (fill) fills.push(String(fill));
+            });
+            return fills;
+        }
+
+        if (styles && typeof styles === 'object') {
+            Object.values(styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    const fill = charStyle?.fill;
+                    if (fill) fills.push(String(fill));
+                });
+            });
+        }
+
+        return fills;
+    }
+
+    function replaceTextStyleFills(styles, fill) {
+        if (!styles || !fill) return false;
+
+        if (Array.isArray(styles)) {
+            let changed = false;
+            styles.forEach((range) => {
+                if (range?.style && range.style.fill !== fill) {
+                    range.style.fill = fill;
+                    changed = true;
+                }
+            });
+            return changed;
+        }
+
+        if (typeof styles === 'object') {
+            let changed = false;
+            Object.values(styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    if (charStyle && typeof charStyle === 'object' && charStyle.fill !== fill) {
+                        charStyle.fill = fill;
+                        changed = true;
+                    }
+                });
+            });
+            return changed;
+        }
+
+        return false;
+    }
+
+    function normalizeColumnSubtitleTextObject(object) {
+        if (!isColumnSubtitleTextObject(object)) return;
+
+        object.set({
+            selectable: true,
+            evented: true,
+            editable: object.editable !== false,
+            lockMovementX: false,
+            lockMovementY: false,
+        });
+
+        const objectFill = object.fill ? String(object.fill) : '';
+        const styleFills = collectTextStyleFills(object.styles);
+        const uniqueStyleFills = Array.from(new Set(styleFills.map((fill) => fill.toLowerCase())));
+
+        if (
+            objectFill &&
+            uniqueStyleFills.length === 1 &&
+            uniqueStyleFills[0] !== objectFill.toLowerCase()
+        ) {
+            replaceTextStyleFills(object.styles, objectFill);
+        }
+
+        refreshTextObjectLayout(object);
+        if (typeof object.setCoords === 'function') object.setCoords();
+    }
+
     function ensureTemplateTextLineBaselines(targetCanvas = canvas) {
         if (!targetCanvas) return;
 
@@ -7818,6 +8641,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             if (object.textBaseline === 'alphabetical') {
                 object.set('textBaseline', 'alphabetic');
             }
+
+            normalizeColumnSubtitleTextObject(object);
 
             const role = String(object.editorRole || '');
             const hasTrackedBaseline = Number.isFinite(
@@ -8130,6 +8955,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function resolveTemplateHydrationSize(templateMeta, payload, pricingData = null) {
         const templateSizeKey = normalizeTemplateSizeKey(
+            templateMeta?.variantSizeKey ??
+            templateMeta?.variant_size_key ??
             templateMeta?.boardSizeKey ??
             templateMeta?.board_size_key ??
             '',
@@ -8268,44 +9095,6 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
         const bounds = getPrimaryCompositionBounds();
         if (!bounds) return;
-
-        const currentWidth = Number(canvas.getWidth() || 0);
-        const currentHeight = Number(canvas.getHeight() || 0);
-        const boundsWidth = Math.max(1, bounds.right - bounds.left);
-        const boundsHeight = Math.max(1, bounds.bottom - bounds.top);
-
-        const requiredWidth = Math.max(currentWidth, Math.ceil(boundsWidth + padding * 2));
-        const requiredHeight = Math.max(currentHeight, Math.ceil(boundsHeight + padding * 2));
-
-        let resized = false;
-        if (requiredWidth !== currentWidth || requiredHeight !== currentHeight) {
-            canvas.setDimensions({ width: requiredWidth, height: requiredHeight });
-            if (holder) {
-                holder.dataset.baseWidth = String(requiredWidth);
-                holder.dataset.baseHeight = String(requiredHeight);
-            }
-            resized = true;
-        }
-
-        const refreshedBounds = resized ? getPrimaryCompositionBounds() || bounds : bounds;
-        const canvasWidth = Number(canvas.getWidth() || requiredWidth || currentWidth || 0);
-        const canvasHeight = Number(canvas.getHeight() || requiredHeight || currentHeight || 0);
-        const compositionWidth = Math.max(1, refreshedBounds.right - refreshedBounds.left);
-        const compositionHeight = Math.max(1, refreshedBounds.bottom - refreshedBounds.top);
-        const targetLeft = Math.max(padding, (canvasWidth - compositionWidth) / 2);
-        const targetTop = Math.max(padding, (canvasHeight - compositionHeight) / 2);
-        const offsetX = targetLeft - refreshedBounds.left;
-        const offsetY = targetTop - refreshedBounds.top;
-
-        if (offsetX || offsetY) {
-            canvas.getObjects().forEach((object) => {
-                object.left = Number(object.left || 0) + offsetX;
-                object.top = Number(object.top || 0) + offsetY;
-                if (typeof object.setCoords === 'function') {
-                    object.setCoords();
-                }
-            });
-        }
 
         canvas.requestRenderAll();
         if (guideManager) guideManager.refresh();
@@ -10393,6 +11182,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         replaceBoardBackgroundImagesWithEditableObjects();
 
         const normalizedFinishKey = normalizeBoardFinishKey(finishKey);
+        const isWoodBoard = getActiveBoardTypeConfig()?.material === 'wood';
+        if (!isWoodBoard || ['clear', 'frosted-green-edge'].includes(normalizedFinishKey)) {
+            return false;
+        }
         const target =
             options.target && isLiveCanvasObject(options.target)
                 ? options.target
@@ -10965,20 +11758,22 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardStyleKey || '';
         }
 
+        const boardVariants = getMatchingTemplateVariants({
+            boardTypeKey: honourBoardPricingState.boardTypeKey,
+            boardStyleKey: honourBoardPricingState.boardStyleKey,
+        });
         const selectedTemplate =
             findTemplateVariantEntry(
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             ) ||
             (!honourBoardPricingState.sizeKey
-                ? styles.find(
-                    (template) =>
-                        template.boardStyleKey ===
-                        honourBoardPricingState.boardStyleKey,
-                ) ||
-                styles[0]
+                ? boardVariants[0]
                 : null) ||
             null;
         if (selectedTemplate) {
@@ -10998,7 +11793,31 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         honourBoardPricingState.finishKey = finishSync.finishKey;
         honourBoardPricingState.extras = finishSync.extras;
 
-        const finishEntries = getPricingFinishEntries(pricingData);
+        const variantFinishEntries = Array.from(
+            new Map(
+                styles
+                    .filter(
+                        (template) =>
+                            template.boardStyleKey ===
+                            honourBoardPricingState.boardStyleKey,
+                    )
+                    .map((template) => [
+                        normalizeBoardFinishKey(template.defaultFinishKey || ''),
+                        {
+                            key: template.defaultFinishKey || '',
+                            label:
+                                getBoardFinishDisplayLabel(
+                                    template.defaultFinishKey || '',
+                                ) ||
+                                template.defaultFinishKey ||
+                                'Default',
+                        },
+                    ]),
+            ).values(),
+        ).filter((entry) => entry.key);
+        const finishEntries = variantFinishEntries.length
+            ? variantFinishEntries
+            : getPricingFinishEntries(pricingData);
         if (boardFinishSelect && boardFinishSection) {
             if (!finishEntries.length) {
                 boardFinishSection.classList.add('hidden');
@@ -11047,7 +11866,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 honourBoardPricingState.boardTypeKey,
                 honourBoardPricingState.boardStyleKey,
                 honourBoardPricingState.sizeKey,
-                { allowLegacyFallback: true },
+                {
+                    finishKey: honourBoardPricingState.finishKey,
+                    allowLegacyFallback: true,
+                },
             );
             if (selectedVariant) {
                 honourBoardPricingState.templateId = selectedVariant.id;
@@ -11063,6 +11885,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                                     honourBoardPricingState.sizeKey,
                                 ),
                                 price: 'POA',
+                                templateId: '',
                             },
                         ],
                         ...sizeEntries,
@@ -11071,7 +11894,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             boardSizeSelect.innerHTML = renderedSizeEntries
                 .map(
                     ([key, entry]) =>
-                        `<option value="${key}">${entry.label || key}${entry.price === 'POA' ? ' - POA' : ` - ${formatCurrencyValue(entry.price)}`}</option>`,
+                        `<option value="${key}" data-template-id="${entry.templateId || ''}">${entry.label || key}${entry.price === 'POA' ? ' - POA' : ` - ${formatCurrencyValue(entry.price)}`}</option>`,
                 )
                 .join('');
             boardSizeSelect.value = honourBoardPricingState.sizeKey || '';
@@ -11951,7 +12774,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             const empty = document.createElement('div');
             empty.className = 'guide-empty';
             empty.textContent =
-                'No guidelines yet. Drag from the top ruler for horizontal guides or the left ruler for vertical guides.';
+                'No guides yet. Drag from the top ruler for horizontal guides or the left ruler for vertical guides.';
             guideList.appendChild(empty);
             return;
         }
@@ -12250,6 +13073,56 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         controlTooltipState.activeKey = controlKey || '';
         el.style.opacity = '1';
         positionControlTooltip(event);
+    }
+
+    function ensureHoverObjectLabel() {
+        if (hoverLabelState.element) return hoverLabelState.element;
+        const el = document.createElement('div');
+        el.className = 'hover-object-label';
+        document.body.appendChild(el);
+        hoverLabelState.element = el;
+        return el;
+    }
+
+    function hideHoverObjectLabel() {
+        const el = hoverLabelState.element;
+        if (!el) return;
+        hoverLabelState.visible = false;
+        hoverLabelState.activeKey = '';
+        el.style.opacity = '0';
+        el.style.transform = 'translate(-9999px, -9999px)';
+    }
+
+    function showHoverObjectLabel(text, event) {
+        if (!text) {
+            hideHoverObjectLabel();
+            return;
+        }
+
+        const el = ensureHoverObjectLabel();
+        const pointer = event?.e || event || {};
+        const x = Number(pointer.clientX || pointer.pageX || 0);
+        const y = Number(pointer.clientY || pointer.pageY || 0);
+        hoverLabelState.visible = true;
+        hoverLabelState.activeKey = text;
+        el.textContent = text;
+        el.style.opacity = '1';
+        el.style.transform = `translate(${Math.round(x + 14)}px, ${Math.round(y + 14)}px)`;
+    }
+
+    function getHoverLabelForObject(object) {
+        if (!object) return '';
+        if (isEditableBoardBackgroundObject(object)) return 'Board background';
+        if (isEditableTextObject(object)) return 'Text';
+        if (String(object.type || '') === 'image') return 'Image';
+        if (
+            isShapeSelection(object) ||
+            isFillableObject(object) ||
+            String(object.type || '') === 'line'
+        ) {
+            return 'Shape';
+        }
+        return '';
     }
 
     function getTooltipForControl(target, controlKey) {
@@ -14878,10 +15751,117 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         return '';
     }
 
+    function sanitizeCanvasJsonBeforeLoad(value) {
+        if (typeof value === 'string') {
+            try {
+                return sanitizeCanvasJsonBeforeLoad(JSON.parse(value));
+            } catch {
+                return value;
+            }
+        }
+
+        if (Array.isArray(value)) {
+            return value.map((entry) => sanitizeCanvasJsonBeforeLoad(entry));
+        }
+
+        if (!value || typeof value !== 'object') {
+            return value;
+        }
+
+        const sanitized = {};
+        const objectType = String(value.type || '').toLowerCase();
+        const isTextObject = ['text', 'i-text', 'textbox'].includes(objectType);
+
+        Object.entries(value).forEach(([key, entry]) => {
+            if (key === 'textBaseline' && entry === 'alphabetical') {
+                sanitized[key] = 'alphabetic';
+                return;
+            }
+
+            if (isTextObject && key === 'styles') {
+                if (!entry || Array.isArray(entry) || typeof entry !== 'object') {
+                    sanitized[key] = {};
+                    return;
+                }
+            }
+
+            sanitized[key] = sanitizeCanvasJsonBeforeLoad(entry);
+        });
+
+        if (isTextObject && !Object.prototype.hasOwnProperty.call(sanitized, 'styles')) {
+            sanitized.styles = {};
+        }
+
+        return sanitized;
+    }
+
+    function normalizeCanvasTextStylesForSerialization(targetCanvas) {
+        if (!targetCanvas?.getObjects) {
+            return;
+        }
+
+        const visit = (object) => {
+            if (!object || typeof object !== 'object') {
+                return;
+            }
+
+            const objectType = String(object.type || '').toLowerCase();
+            if (['text', 'i-text', 'textbox'].includes(objectType)) {
+                if (!object.styles || Array.isArray(object.styles) || typeof object.styles !== 'object') {
+                    object.styles = {};
+                }
+
+                if (object.textBaseline === 'alphabetical') {
+                    object.set?.('textBaseline', 'alphabetic');
+                }
+            }
+
+            if (Array.isArray(object._objects)) {
+                object._objects.forEach(visit);
+            }
+        };
+
+        targetCanvas.getObjects().forEach(visit);
+    }
+
+    function patchFabricTextBaselineHandling() {
+        const textPrototype = window.fabric?.Text?.prototype;
+
+        if (!textPrototype || textPrototype.__creativeHonourTextBaselinePatched) {
+            return;
+        }
+
+        textPrototype._setTextStyles = function _setTextStyles(
+            ctx,
+            charStyle,
+            forMeasuring,
+        ) {
+            ctx.textBaseline = 'alphabetic';
+            if (this.path) {
+                switch (this.pathAlign) {
+                    case 'center':
+                        ctx.textBaseline = 'middle';
+                        break;
+                    case 'ascender':
+                        ctx.textBaseline = 'top';
+                        break;
+                    case 'descender':
+                        ctx.textBaseline = 'bottom';
+                        break;
+                    default:
+                        break;
+                }
+            }
+            ctx.font = this._getFontDeclaration(charStyle, forMeasuring);
+        };
+
+        textPrototype.__creativeHonourTextBaselinePatched = true;
+    }
+
     function loadCanvasJson(targetCanvas, json) {
         return new Promise((resolve, reject) => {
             try {
-                targetCanvas.loadFromJSON(json, () => {
+                targetCanvas.loadFromJSON(sanitizeCanvasJsonBeforeLoad(json), () => {
                     rehydrateAdvancedFills(targetCanvas);
                     targetCanvas.renderAll();
                     resolve(targetCanvas);
@@ -16024,6 +17004,38 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
 
+    function isFreshTemplateCreateRoute() {
+        return Boolean(
+            isTemplateMode &&
+            typeof window !== 'undefined' &&
+            /\/editor\/templates\/create\/?$/.test(window.location?.pathname || ''),
+        );
+    }
+
+    function getEditorRouteContext() {
+        const path = typeof window !== 'undefined' ? window.location?.pathname || '' : '';
+
+        return {
+            mode: String(editorConfig.mode || ''),
+            path,
+            templateId: isTemplateMode
+                ? String(initialTemplateRouteId || currentPublishedTemplate?.id || '')
+                : '',
+            slideId: currentPublishedSlide?.id ? String(currentPublishedSlide.id) : '',
+        };
+    }
+
+    function routeContextsMatch(currentContext, persistedContext) {
+        if (!currentContext || !persistedContext) return false;
+
+        return (
+            String(currentContext.mode || '') === String(persistedContext.mode || '') &&
+            String(currentContext.path || '') === String(persistedContext.path || '') &&
+            String(currentContext.templateId || '') === String(persistedContext.templateId || '') &&
+            String(currentContext.slideId || '') === String(persistedContext.slideId || '')
+        );
+    }
+
     function saveState() {
         if (!canvas || isRestoring || window.__creativeHonourEditorRestoringAiState) return;
         const json = JSON.stringify(canvas.toJSON(SERIALIZE_PROPS));
@@ -16328,7 +17340,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         if (!canvas || index < 0 || index >= history.length) return;
         isRestoring = true;
         historyIndex = index;
-        canvas.loadFromJSON(history[index], () => {
+        canvas.loadFromJSON(sanitizeCanvasJsonBeforeLoad(history[index]), () => {
             ensureTemplateTextLineBaselines(canvas);
             rehydrateAdvancedFills(canvas);
             canvas.renderAll();
@@ -16348,6 +17360,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function getCanvasBaseSize() {
+        if (Number.isFinite(designWidth) && Number.isFinite(designHeight)) {
+            return { width: designWidth, height: designHeight };
+        }
         if (canvas) {
             return { width: canvas.getWidth(), height: canvas.getHeight() };
         }
@@ -16366,6 +17381,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         };
     }
 
+    function setDesignCanvasSize(width, height) {
+        const nextWidth = Math.max(1, Math.round(Number(width || 0)));
+        const nextHeight = Math.max(1, Math.round(Number(height || 0)));
+
+        if (!Number.isFinite(nextWidth) || !Number.isFinite(nextHeight)) {
+            return;
+        }
+
+        designWidth = nextWidth;
+        designHeight = nextHeight;
+        designOrientation = nextWidth >= nextHeight ? 'landscape' : 'portrait';
+
+        if (holder) {
+            holder.dataset.designWidth = String(nextWidth);
+            holder.dataset.designHeight = String(nextHeight);
+            holder.dataset.designOrientation = designOrientation;
+        }
+    }
+
+    function getZoomViewportTransform() {
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
+        return [zoom, 0, 0, zoom, 0, 0];
+    }
+
 
     function syncCanvasSizeInputs() {
         const size = getCanvasBaseSize();
@@ -16380,6 +17419,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const nextHeight = Math.max(240, Math.round(Number(height || 0)));
         if (!canvas || !Number.isFinite(nextWidth) || !Number.isFinite(nextHeight)) return;
 
+        setDesignCanvasSize(nextWidth, nextHeight);
         canvas.setWidth(nextWidth);
         canvas.setHeight(nextHeight);
 
@@ -16488,8 +17528,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function syncCanvasDisplaySize() {
         if (!holder) return;
         const { width: baseWidth, height: baseHeight } = getCanvasBaseSize();
-        const displayWidth = Math.max(1, Math.round(baseWidth * currentZoom));
-        const displayHeight = Math.max(1, Math.round(baseHeight * currentZoom));
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
+        const displayWidth = Math.max(1, Math.round(baseWidth * zoom));
+        const displayHeight = Math.max(1, Math.round(baseHeight * zoom));
 
         holder.style.transform = 'none';
         holder.style.width = displayWidth + 'px';
@@ -16527,53 +17568,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     }
 
     function applyCanvasZoom(options = {}) {
-        const preserveCenter = options.preserveCenter !== false;
-        let centerRatioX = 0.5;
-        let centerRatioY = 0.5;
+        const zoom = Math.max(0.01, Number(currentZoom || 1));
 
-        if (preserveCenter && workspaceViewport) {
-            const oldSize = getWorkspaceContentSize();
-            if (oldSize.width > 0) {
-                centerRatioX =
-                    (workspaceViewport.scrollLeft +
-                        workspaceViewport.clientWidth / 2) /
-                    oldSize.width;
-            }
-            if (oldSize.height > 0) {
-                centerRatioY =
-                    (workspaceViewport.scrollTop +
-                        workspaceViewport.clientHeight / 2) /
-                    oldSize.height;
-            }
+        if (canvas && typeof canvas.setViewportTransform === 'function') {
+            canvas.setViewportTransform(getZoomViewportTransform());
+        } else if (canvas && typeof canvas.setZoom === 'function') {
+            canvas.setZoom(zoom);
         }
 
         syncCanvasDisplaySize();
         zoomLabel.textContent = Math.round(currentZoom * 100) + '%';
 
-        if (workspaceViewport) {
-            const newSize = getWorkspaceContentSize();
-            const nextLeft =
-                centerRatioX * newSize.width -
-                workspaceViewport.clientWidth / 2;
-            const nextTop =
-                centerRatioY * newSize.height -
-                workspaceViewport.clientHeight / 2;
-            const maxLeft = Math.max(
-                0,
-                newSize.width - workspaceViewport.clientWidth,
-            );
-            const maxTop = Math.max(
-                0,
-                newSize.height - workspaceViewport.clientHeight,
-            );
-            workspaceViewport.scrollLeft = clamp(nextLeft, 0, maxLeft);
-            workspaceViewport.scrollTop = clamp(nextTop, 0, maxTop);
-        }
-
         if (canvas) canvas.requestRenderAll();
         if (guideManager) guideManager.refresh();
         syncCanvasSizeInputs();
         syncEditorWatermarkOverlay();
+        scheduleFloatingToolbarUpdate(getActiveObject());
+        updateUxDebugState('zoom');
     }
 
     function activateTab(name) {
@@ -16587,6 +17598,1469 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             .forEach((panel) =>
                 panel.classList.toggle('active', panel.id === 'panel-' + name),
             );
+    }
+
+    function getCurrentActiveTab() {
+        return (
+            document.querySelector('.tab.active')?.dataset?.tab ||
+            'design'
+        );
+    }
+
+    function isUserEditingSidebarField() {
+        const activeElement = document.activeElement;
+        if (!activeElement) return false;
+        const rightPanel = activeElement.closest?.('.right-panel');
+        if (!rightPanel) return false;
+        return isTextEntryElement(activeElement);
+    }
+
+    function isMultiSelection(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (selectedObjects.length > 1) return true;
+        return Boolean(
+            selection &&
+                selection.type === 'activeSelection' &&
+                typeof selection.getObjects === 'function' &&
+                selection.getObjects().filter(Boolean).length > 1,
+        );
+    }
+
+    function isTextSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return isEditableTextObject(selection);
+    }
+
+    function isImageSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return String(selection.type || '') === 'image';
+    }
+
+    function isShapeSelection(selection = getActiveObject()) {
+        if (!selection || isMultiSelection(selection)) return false;
+        return Boolean(
+            isModularShapeObject(selection) ||
+                isFillableObject(selection) ||
+                ['line'].includes(String(selection.type || '')),
+        );
+    }
+
+    function getRecommendedPanelForSelection(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length) return 'design';
+        if (selectedObjects.length > 1 || isMultiSelection(selection)) {
+            return 'design';
+        }
+        if (isTextSelection(selection)) return 'text';
+        if (isImageSelection(selection)) return 'image';
+        if (isShapeSelection(selection)) return 'shape';
+        return 'design';
+    }
+
+    function setSelectionEmptyStateVisible(visible) {
+        const emptyState = document.getElementById('selectionEmptyState');
+        if (!emptyState) return;
+        emptyState.hidden = !visible;
+    }
+
+    function setPanelContextHint(panelName, text) {
+        const hintMap = {
+            design: 'panelDesignHint',
+            text: 'panelTextHint',
+            image: 'panelImageHint',
+            shape: 'panelShapeHint',
+            guides: 'panelGuidesHint',
+        };
+        const hint = document.getElementById(hintMap[panelName]);
+        if (!hint) return;
+        hint.textContent = text || '';
+        hint.hidden = !text;
+    }
+
+    function focusSidebarControl(controlId) {
+        const control = document.getElementById(controlId);
+        if (!control) return false;
+        if (typeof control.focus === 'function') {
+            control.focus({ preventScroll: true });
+        }
+        if (typeof control.scrollIntoView === 'function') {
+            control.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return true;
+    }
+
+    function activateContextualPanel(reason = '') {
+        const selection = getActiveObject();
+        const selectedObjects = getSelectedCanvasObjects();
+        const isEmpty = !selectedObjects.length;
+        const panelName = getRecommendedPanelForSelection(selection);
+        const isEditingSelection = Boolean(selection && selection.isEditing);
+        const normalizedReason = reason || (isEmpty ? 'no-selection' : 'selection-change');
+
+        lastContextSwitchReason = normalizedReason;
+        setSelectionEmptyStateVisible(isEmpty);
+        setPanelContextHint(
+            'design',
+            isEmpty
+                ? 'Canvas / Background controls appear here when nothing is selected.'
+                : selectedObjects.length > 1
+                    ? 'Multiple items selected. Use alignment, position, duplicate, or delete.'
+                    : 'Canvas / Background controls stay here for workspace-wide adjustments.',
+        );
+        setPanelContextHint(
+            'text',
+            isTextSelection(selection)
+                ? 'Editing text. Use these controls to change font, size, color, and alignment.'
+                : 'Select a text object to edit font, color, spacing, and alignment.',
+        );
+        setPanelContextHint(
+            'image',
+            isImageSelection(selection)
+                ? 'Editing image. Replace, crop, resize, or adjust image filters here.'
+                : 'Select an image to replace it, crop it, or tune filters.',
+        );
+        setPanelContextHint(
+            'shape',
+            isShapeSelection(selection)
+                ? 'Editing shape. Change fill, border, radius, and position here.'
+                : 'Select a shape or line to adjust fill, stroke, radius, and size.',
+        );
+        setPanelContextHint(
+            'guides',
+            'Drag from the rulers to create guides. Use guides to align text, images, and shapes.',
+        );
+        updateContextualSelectionToolbars(selection);
+
+        if (
+            isEditingSelection ||
+            isUserEditingSidebarField() ||
+            (reason && reason.includes('manual-tab'))
+        ) {
+            renderEditingAssistant();
+            updateUxDebugState();
+            return panelName;
+        }
+
+        if (panelName && getCurrentActiveTab() !== panelName) {
+            activateTab(panelName);
+        }
+
+        renderEditingAssistant();
+        updateUxDebugState();
+        return panelName;
+    }
+
+    function getSelectionModeKey(selection = getActiveObject()) {
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length) return 'canvas';
+        if (selectedObjects.length > 1 || isMultiSelection(selection)) {
+            return 'multi';
+        }
+        if (isTextSelection(selection)) return 'text';
+        if (isImageSelection(selection)) return 'image';
+        if (isShapeSelection(selection)) return 'shape';
+        if (selection?.type === 'guide') return 'guide';
+        return 'canvas';
+    }
+
+    function getSelectionModeLabel(selection = getActiveObject()) {
+        const key = getSelectionModeKey(selection);
+        return {
+            canvas: 'Canvas',
+            text: 'Text selected',
+            image: 'Image selected',
+            shape: 'Shape selected',
+            multi: 'Multiple items selected',
+            guide: 'Guide selected',
+        }[key];
+    }
+
+    function getSelectedObjectName(selection = getActiveObject()) {
+        const object = selection || getActiveObject();
+        if (!object) return '';
+        if (isMultiSelection(object)) return 'Multiple items';
+        return String(
+            object.name ||
+                object.editorRole ||
+                object.semanticType ||
+                object.type ||
+                '',
+        )
+            .replace(/[-_]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+
+    function getSidebarCollapsedState() {
+        return {
+            left: leftSidebarCollapsed,
+            right: rightSidebarCollapsed,
+        };
+    }
+
+    function loadSidebarLayoutState() {
+        try {
+            const raw = window.localStorage.getItem(sidebarLayoutStorageKey);
+            if (!raw) {
+                if (isResponsiveDrawerLayout()) {
+                    leftSidebarCollapsed = true;
+                    rightSidebarCollapsed = true;
+                }
+                return;
+            }
+            const parsed = JSON.parse(raw);
+            leftSidebarCollapsed = Boolean(parsed?.left);
+            rightSidebarCollapsed = Boolean(parsed?.right);
+        } catch {
+            leftSidebarCollapsed = isResponsiveDrawerLayout();
+            rightSidebarCollapsed = isResponsiveDrawerLayout();
+        }
+    }
+
+    function isResponsiveDrawerLayout() {
+        return window.matchMedia?.('(max-width: 1100px)').matches || false;
+    }
+
+    function persistSidebarLayoutState() {
+        try {
+            window.localStorage.setItem(
+                sidebarLayoutStorageKey,
+                JSON.stringify(getSidebarCollapsedState()),
+            );
+        } catch {
+            // ignore
+        }
+    }
+
+    function syncSidebarToggleButtons() {
+        const leftButton = document.getElementById('toggleLeftSidebar');
+        const rightButton = document.getElementById('toggleRightSidebar');
+        const leftRestoreButton = document.getElementById('restoreLeftSidebar');
+        const rightRestoreButton = document.getElementById('restoreRightSidebar');
+        const leftPanel = document.querySelector('.left-panel');
+        const rightPanel = document.querySelector('.right-panel');
+        const appRoot = document.querySelector('.app');
+
+        if (leftPanel) {
+            leftPanel.classList.toggle('is-collapsed', leftSidebarCollapsed);
+        }
+        if (rightPanel) {
+            rightPanel.classList.toggle('is-collapsed', rightSidebarCollapsed);
+        }
+        if (appRoot) {
+            appRoot.classList.toggle('left-sidebar-collapsed', leftSidebarCollapsed);
+            appRoot.classList.toggle('right-sidebar-collapsed', rightSidebarCollapsed);
+        }
+
+        if (leftButton) {
+            leftButton.title = leftSidebarCollapsed
+                ? 'Expand left sidebar'
+                : 'Collapse left sidebar';
+            leftButton.setAttribute(
+                'aria-label',
+                leftSidebarCollapsed
+                    ? 'Expand left sidebar'
+                    : 'Collapse left sidebar',
+            );
+        }
+        if (rightButton) {
+            rightButton.title = rightSidebarCollapsed
+                ? 'Expand right sidebar'
+                : 'Collapse right sidebar';
+            rightButton.setAttribute(
+                'aria-label',
+                rightSidebarCollapsed
+                    ? 'Expand right sidebar'
+                    : 'Collapse right sidebar',
+            );
+        }
+        if (leftRestoreButton) {
+            leftRestoreButton.hidden = !leftSidebarCollapsed;
+            leftRestoreButton.setAttribute(
+                'aria-expanded',
+                String(!leftSidebarCollapsed),
+            );
+        }
+        if (rightRestoreButton) {
+            rightRestoreButton.hidden = !rightSidebarCollapsed;
+            rightRestoreButton.setAttribute(
+                'aria-expanded',
+                String(!rightSidebarCollapsed),
+            );
+        }
+        toolbarState.contextualToolbarVisible = false;
+    }
+
+    function applySidebarLayoutState({ persist = true } = {}) {
+        syncSidebarToggleButtons();
+        if (persist) {
+            persistSidebarLayoutState();
+        }
+        window.requestAnimationFrame(() => {
+            canvas?.calcOffset?.();
+            guideManager?.refresh?.();
+            scheduleFloatingToolbarUpdate(getActiveObject());
+        });
+        updateUxDebugState();
+    }
+
+    function setSidebarCollapsed(side, collapsed) {
+        if (side === 'left') {
+            leftSidebarCollapsed = Boolean(collapsed);
+        } else if (side === 'right') {
+            rightSidebarCollapsed = Boolean(collapsed);
+        }
+        applySidebarLayoutState();
+    }
+
+    function toggleSidebar(side) {
+        if (side === 'left') {
+            setSidebarCollapsed('left', !leftSidebarCollapsed);
+            setLastToolbarAction(
+                leftSidebarCollapsed ? 'expand-left-sidebar' : 'collapse-left-sidebar',
+            );
+        } else if (side === 'right') {
+            setSidebarCollapsed('right', !rightSidebarCollapsed);
+            setLastToolbarAction(
+                rightSidebarCollapsed
+                    ? 'expand-right-sidebar'
+                    : 'collapse-right-sidebar',
+            );
+        }
+    }
+
+    function setLastToolbarAction(action) {
+        toolbarState.lastToolbarAction = action || '';
+        updateUxDebugState();
+    }
+
+    function getToolbarFieldValue(field) {
+        return document.getElementById(field)?.value;
+    }
+
+    function getToolbarFieldOptions(field) {
+        switch (field) {
+            case 'fontFamily':
+                return ['Inter', 'Arial', 'Helvetica', 'Georgia', 'Verdana', 'Times New Roman'];
+            case 'fontWeight':
+                return ['400', '500', '600', '700'];
+            default:
+                return [];
+        }
+    }
+
+    function getSelectionToolbarMode(selection = getActiveObject()) {
+        const mode = getSelectionModeKey(selection);
+        return {
+            canvas: 'canvas',
+            text: 'text',
+            image: 'image',
+            shape: 'shape',
+            multi: 'multi',
+            guide: 'guide',
+        }[mode] || 'canvas';
+    }
+
+    function getToolbarIconClass(action) {
+        return {
+            'add-text': 'fa-solid fa-font',
+            'upload-image': 'fa-regular fa-image',
+            'replace-image': 'fa-solid fa-arrow-up-from-bracket',
+            'add-shape': 'fa-regular fa-square',
+            background: 'fa-solid fa-fill-drip',
+            guides: 'fa-solid fa-ruler-combined',
+            templates: 'fa-regular fa-clone',
+            'edit-text': 'fa-solid fa-pen',
+            'text-color': 'fa-solid fa-palette',
+            'fill-color': 'fa-solid fa-fill-drip',
+            'stroke-color': 'fa-regular fa-circle',
+            duplicate: 'fa-regular fa-copy',
+            delete: 'fa-regular fa-trash-can',
+            more: 'fa-solid fa-ellipsis',
+            crop: 'fa-solid fa-crop-simple',
+            'align-menu': 'fa-solid fa-align-center',
+            'align-left': 'fa-solid fa-align-left',
+            'align-center': 'fa-solid fa-align-center',
+            'align-right': 'fa-solid fa-align-right',
+            'align-top': 'fa-solid fa-grip-lines',
+            'center-horizontal': 'fa-solid fa-arrows-left-right',
+            'center-vertical': 'fa-solid fa-arrows-up-down',
+            'bring-front': 'fa-solid fa-up-long',
+            'send-back': 'fa-solid fa-down-long',
+            position: 'fa-solid fa-up-down-left-right',
+            animation: 'fa-solid fa-wand-magic-sparkles',
+            assistant: 'fa-solid fa-sparkles',
+            filters: 'fa-solid fa-sliders',
+            opacity: 'fa-solid fa-circle-half-stroke',
+            radius: 'fa-solid fa-border-top-left',
+            'stroke-width': 'fa-solid fa-minus',
+            'font-controls': 'fa-solid fa-text-height',
+        }[action] || 'fa-solid fa-circle';
+    }
+
+    function getToolbarActionLabel(action) {
+        return {
+            'add-text': 'Add Text',
+            'upload-image': 'Upload Image',
+            'replace-image': 'Replace Image',
+            'add-shape': 'Add Shape',
+            background: 'Background',
+            guides: 'Guides',
+            templates: 'Templates',
+            'edit-text': 'Edit Text',
+            'text-color': 'Text Color',
+            'fill-color': 'Fill Color',
+            'stroke-color': 'Border Color',
+            duplicate: 'Duplicate',
+            delete: 'Delete',
+            more: 'More',
+            crop: 'Crop',
+            'align-menu': 'Align',
+            position: 'Size and Position',
+            animation: 'Animate',
+            assistant: 'Ask AI Assistant',
+            filters: 'Filters and Adjustments',
+            opacity: 'Opacity',
+            radius: 'Radius',
+            'stroke-width': 'Stroke Width',
+            'font-controls': 'Font Controls',
+        }[action] || toTitleCase(action);
+    }
+
+    function getToolbarMenuActions(selection = getActiveObject(), menuMode = 'floating') {
+        const mode = getSelectionToolbarMode(selection);
+        const actions = [];
+        const push = (label, action, visible = true) => {
+            if (visible) actions.push({ label, action, icon: getToolbarIconClass(action) });
+        };
+
+        if (mode === 'canvas' || menuMode === 'contextual') {
+            push('Templates', 'templates');
+            push('Guides', 'guides');
+            return actions;
+        }
+
+        if (mode === 'text') {
+            push('Size & Position', 'position');
+            push('Font Controls', 'font-controls');
+            push('Align', 'align-menu');
+        }
+
+        if (mode === 'image') {
+            push('Filters / Adjust', 'filters');
+            push('Opacity', 'opacity');
+            push('Position', 'position');
+        }
+
+        if (mode === 'shape') {
+            push('Radius', 'radius');
+            push('Stroke Width', 'stroke-width');
+            push('Position', 'position');
+        }
+
+        if (mode === 'multi') {
+            push('Align Left', 'align-left');
+            push('Align Center', 'align-center');
+            push('Align Right', 'align-right');
+            push('Bring Front', 'bring-front');
+            push('Send Back', 'send-back');
+            push('Size & Position', 'position');
+        }
+
+        push('Animate', 'animation', mode !== 'guide');
+        push(
+            'Ask AI Assistant',
+            'assistant',
+            Boolean(document.getElementById('editingAssistantCard')),
+        );
+
+        return actions;
+    }
+
+    function getContextualToolbarConfig(selection = getActiveObject()) {
+        const mode = getSelectionToolbarMode(selection);
+
+        if (mode !== 'canvas') {
+            return {
+                mode,
+                badge: '',
+                controls: [],
+                more: [],
+            };
+        }
+
+        return {
+            mode: 'canvas',
+            badge: 'Canvas',
+            controls: [
+                { kind: 'button', label: 'Add Text', shortLabel: 'Text', action: 'add-text' },
+                { kind: 'button', label: 'Upload Image', shortLabel: 'Image', action: 'upload-image' },
+                { kind: 'button', label: 'Add Shape', shortLabel: 'Shape', action: 'add-shape' },
+                { kind: 'button', label: 'Background', shortLabel: 'Background', action: 'background' },
+                { kind: 'button', label: 'Guides', shortLabel: 'Guides', action: 'guides' },
+                { kind: 'button', label: 'Templates', shortLabel: 'Templates', action: 'templates' },
+            ],
+            more: getToolbarMenuActions(selection, 'contextual'),
+        };
+    }
+
+    function renderToolbarControl(control) {
+        if (!control) return '';
+
+        if (control.kind === 'select') {
+            return `
+                <label class="contextual-toolbar-field">
+                    <span>${control.label}</span>
+                    <select data-toolbar-field="${control.field}" aria-label="${control.label}">
+                        ${control.options
+                            .map(
+                                (option) =>
+                                    `<option value="${option}" ${String(option) === String(control.value) ? 'selected' : ''}>${option}</option>`,
+                            )
+                            .join('')}
+                    </select>
+                </label>
+            `;
+        }
+
+        if (control.kind === 'input') {
+            return `
+                <label class="contextual-toolbar-field">
+                    <span>${control.label}</span>
+                    <input data-toolbar-field="${control.field}" type="${control.type || 'text'}" value="${control.value ?? ''}" aria-label="${control.label}">
+                </label>
+            `;
+        }
+
+        return `
+            <button
+                type="button"
+                class="contextual-toolbar-button"
+                data-toolbar-action="${control.action}"
+                title="${control.label}"
+                aria-label="${control.label}"
+            ><i class="${getToolbarIconClass(control.action)}" aria-hidden="true"></i><span>${control.shortLabel || control.label}</span></button>
+        `;
+    }
+
+    function renderToolbarMenuAction(action) {
+        return `
+            <button
+                type="button"
+                class="contextual-toolbar-menu-item"
+                data-toolbar-action="${action.action}"
+                title="${action.label}"
+                aria-label="${action.label}"
+            ><i class="${action.icon || getToolbarIconClass(action.action)}" aria-hidden="true"></i><span>${action.label}</span></button>
+        `;
+    }
+
+    function renderContextualToolbar(selection = getActiveObject()) {
+        if (!ENABLE_CONTEXTUAL_TOOLBAR) {
+            toolbarState.contextualToolbarVisible = false;
+            return;
+        }
+    }
+
+    function hideContextualToolbarMenu() {
+        const menu = document.getElementById('contextualToolbarMenu');
+        const floatingMenu = document.getElementById('floatingObjectToolbarMenu');
+        if (menu) {
+            menu.hidden = true;
+        }
+        if (floatingMenu) {
+            floatingMenu.hidden = true;
+        }
+        activeToolbarMenu = null;
+    }
+
+    function toggleContextualToolbarMenu() {
+        if (!ENABLE_CONTEXTUAL_TOOLBAR) return;
+        const menu = document.getElementById('contextualToolbarMenu');
+        if (!menu) return;
+        const willShow = menu.hidden;
+        menu.hidden = !willShow;
+        activeToolbarMenu = willShow ? 'contextual' : null;
+    }
+
+    function toggleFloatingToolbarMenu() {
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        if (!menu || !toolbar) return;
+
+        const willShow = menu.hidden;
+        menu.hidden = !willShow;
+        activeToolbarMenu = willShow ? 'floating' : null;
+
+        if (!willShow) return;
+
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        const left = Math.max(
+            12,
+            Math.min(toolbarRect.right - menuRect.width, viewportWidth - menuRect.width - 12),
+        );
+        const top = Math.max(
+            12,
+            Math.min(toolbarRect.bottom + 8, viewportHeight - menuRect.height - 12),
+        );
+
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+    }
+
+    function ensureFloatingToolbarPortal() {
+        if (floatingToolbarPortalReady) return;
+        if (!document.body) return;
+
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        if (!toolbar || !menu) return;
+
+        if (toolbar.parentElement !== document.body) {
+            document.body.appendChild(toolbar);
+        }
+        if (menu.parentElement !== document.body) {
+            document.body.appendChild(menu);
+        }
+
+        toolbar.classList.add('is-body-portal');
+        menu.classList.add('is-body-portal');
+        floatingToolbarPortalReady = true;
+    }
+
+    function getCanvasViewportScale(canvasElement) {
+        if (!canvas || !canvasElement) {
+            return { scaleX: 1, scaleY: 1 };
+        }
+
+        const canvasRect = canvasElement.getBoundingClientRect();
+        const width = Number(canvasElement.width || canvas.getWidth?.() || 1) || 1;
+        const height = Number(canvasElement.height || canvas.getHeight?.() || 1) || 1;
+
+        return {
+            scaleX: canvasRect.width / width || 1,
+            scaleY: canvasRect.height / height || 1,
+        };
+    }
+
+    function transformCanvasPoint(point, viewportTransform) {
+        const transform = Array.isArray(viewportTransform)
+            ? viewportTransform
+            : [1, 0, 0, 1, 0, 0];
+        const x = Number(point?.x || 0);
+        const y = Number(point?.y || 0);
+
+        return {
+            x: x * transform[0] + y * transform[2] + transform[4],
+            y: x * transform[1] + y * transform[3] + transform[5],
+        };
+    }
+
+    function getSelectionCanvasBounds(selection = getActiveObject()) {
+        if (!canvas || !selection) return null;
+
+        const selectedObjects = getSelectedCanvasObjects();
+        const sourceObjects = selectedObjects.length > 1 ? selectedObjects : [selection];
+        const bounds = sourceObjects.reduce(
+            (acc, object) => {
+                if (!object) return acc;
+
+                const coordsList =
+                    typeof object.getCoords === 'function'
+                        ? object.getCoords()
+                        : null;
+                const fromCoords = Array.isArray(coordsList) && coordsList.length
+                    ? {
+                          left: Math.min(...coordsList.map((point) => Number(point?.x || 0))),
+                          top: Math.min(...coordsList.map((point) => Number(point?.y || 0))),
+                          right: Math.max(...coordsList.map((point) => Number(point?.x || 0))),
+                          bottom: Math.max(...coordsList.map((point) => Number(point?.y || 0))),
+                      }
+                    : null;
+                const raw =
+                    typeof object.getBoundingRect === 'function'
+                        ? object.getBoundingRect(true, true)
+                        : null;
+                const coords = fromCoords || raw
+                    ? {
+                          left: Number((fromCoords || raw).left || 0),
+                          top: Number((fromCoords || raw).top || 0),
+                          right: Number(
+                              (fromCoords || raw).right ??
+                                  Number((fromCoords || raw).left || 0) +
+                                      Number((fromCoords || raw).width || 0),
+                          ),
+                          bottom: Number(
+                              (fromCoords || raw).bottom ??
+                                  Number((fromCoords || raw).top || 0) +
+                                      Number((fromCoords || raw).height || 0),
+                          ),
+                      }
+                    : null;
+                if (!coords) return acc;
+
+                acc.left = Math.min(acc.left, coords.left);
+                acc.top = Math.min(acc.top, coords.top);
+                acc.right = Math.max(acc.right, coords.right);
+                acc.bottom = Math.max(acc.bottom, coords.bottom);
+                return acc;
+            },
+            {
+                left: Number.POSITIVE_INFINITY,
+                top: Number.POSITIVE_INFINITY,
+                right: Number.NEGATIVE_INFINITY,
+                bottom: Number.NEGATIVE_INFINITY,
+            },
+        );
+
+        if (
+            !Number.isFinite(bounds.left) ||
+            !Number.isFinite(bounds.top) ||
+            !Number.isFinite(bounds.right) ||
+            !Number.isFinite(bounds.bottom)
+        ) {
+            return null;
+        }
+
+        return bounds;
+    }
+
+    function getSelectionScreenBounds(selection = getActiveObject()) {
+        if (!canvas) return null;
+
+        const canvasElement = canvas.upperCanvasEl || canvas.lowerCanvasEl;
+        const canvasBounds = getSelectionCanvasBounds(selection);
+        if (!canvasElement || !canvasBounds) return null;
+
+        const canvasRect = canvasElement.getBoundingClientRect();
+        const viewportTransform = canvas.viewportTransform || [1, 0, 0, 1, 0, 0];
+        const { scaleX, scaleY } = getCanvasViewportScale(canvasElement);
+        const corners = [
+            { x: canvasBounds.left, y: canvasBounds.top },
+            { x: canvasBounds.right, y: canvasBounds.top },
+            { x: canvasBounds.right, y: canvasBounds.bottom },
+            { x: canvasBounds.left, y: canvasBounds.bottom },
+        ]
+            .map((point) => transformCanvasPoint(point, viewportTransform))
+            .map((point) => ({
+                x: canvasRect.left + point.x * scaleX,
+                y: canvasRect.top + point.y * scaleY,
+            }));
+
+        return corners.reduce(
+            (acc, point) => ({
+                left: Math.min(acc.left, point.x),
+                top: Math.min(acc.top, point.y),
+                right: Math.max(acc.right, point.x),
+                bottom: Math.max(acc.bottom, point.y),
+            }),
+            {
+                left: Number.POSITIVE_INFINITY,
+                top: Number.POSITIVE_INFINITY,
+                right: Number.NEGATIVE_INFINITY,
+                bottom: Number.NEGATIVE_INFINITY,
+            },
+        );
+    }
+
+    function syncFloatingToolbarDebugOverlay(
+        objectScreenBox,
+        toolbarScreenBox,
+        gapPx,
+    ) {
+        const enabled = Boolean(window.__floatingToolbarDebug);
+        const objectOverlayId = 'floatingToolbarDebugObjectBox';
+        const toolbarOverlayId = 'floatingToolbarDebugToolbarBox';
+
+        if (!enabled) {
+            document.getElementById(objectOverlayId)?.remove();
+            document.getElementById(toolbarOverlayId)?.remove();
+            window.__floatingToolbarDebugState = {
+                enabled: false,
+                objectScreenBox: null,
+                toolbarScreenBox: null,
+                gapPx: null,
+                portalToBody: false,
+            };
+            return;
+        }
+
+        const ensureOverlay = (id, color) => {
+            let element = document.getElementById(id);
+            if (!element) {
+                element = document.createElement('div');
+                element.id = id;
+                element.style.position = 'fixed';
+                element.style.pointerEvents = 'none';
+                element.style.zIndex = '999999';
+                element.style.border = `2px solid ${color}`;
+                element.style.borderRadius = '10px';
+                element.style.boxSizing = 'border-box';
+                element.style.background = 'transparent';
+                document.body.appendChild(element);
+            }
+            return element;
+        };
+
+        const objectOverlay = ensureOverlay(objectOverlayId, '#ff4d4f');
+        const toolbarOverlay = ensureOverlay(toolbarOverlayId, '#2f86ff');
+        const applyBox = (element, box) => {
+            if (!box) {
+                element.style.display = 'none';
+                return;
+            }
+
+            element.style.display = 'block';
+            element.style.left = `${Math.round(box.left)}px`;
+            element.style.top = `${Math.round(box.top)}px`;
+            element.style.width = `${Math.max(0, Math.round(box.right - box.left))}px`;
+            element.style.height = `${Math.max(0, Math.round(box.bottom - box.top))}px`;
+        };
+
+        applyBox(objectOverlay, objectScreenBox);
+        applyBox(toolbarOverlay, toolbarScreenBox);
+        window.__floatingToolbarDebugState = {
+            enabled: true,
+            objectScreenBox,
+            toolbarScreenBox,
+            gapPx,
+            portalToBody: Boolean(
+                document.getElementById('floatingObjectToolbar')?.parentElement === document.body,
+            ),
+        };
+    }
+
+    function scheduleFloatingToolbarUpdate(selection = getActiveObject()) {
+        if (floatingToolbarUpdateRafId) {
+            window.cancelAnimationFrame(floatingToolbarUpdateRafId);
+        }
+
+        floatingToolbarUpdateRafId = window.requestAnimationFrame(() => {
+            floatingToolbarUpdateRafId = null;
+            updateFloatingToolbarPosition(selection);
+        });
+    }
+
+    function renderFloatingToolbar(selection = getActiveObject()) {
+        ensureFloatingToolbarPortal();
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        const label = document.getElementById('floatingObjectToolbarLabel');
+        const actions = document.getElementById('floatingObjectToolbarActions');
+        const menu = document.getElementById('floatingObjectToolbarMenu');
+        if (!toolbar || !label || !actions || !menu) return;
+
+        const mode = getSelectionToolbarMode(selection);
+        const config = {
+            canvas: {
+                label: 'Canvas',
+                controls: [],
+            },
+            text: {
+                label: 'Text',
+                controls: [
+                    { action: 'edit-text' },
+                    { action: 'text-color' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            image: {
+                label: 'Image',
+                controls: [
+                    { action: 'replace-image' },
+                    { action: 'crop' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            shape: {
+                label: 'Shape',
+                controls: [
+                    { action: 'fill-color' },
+                    { action: 'stroke-color' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            multi: {
+                label: 'Multiple',
+                controls: [
+                    { action: 'align-menu' },
+                    { action: 'duplicate' },
+                    { action: 'delete' },
+                    { action: 'more' },
+                ],
+            },
+            guide: {
+                label: 'Guide',
+                controls: [
+                    { action: 'guide-toggle-visible' },
+                    { action: 'guide-toggle-snap' },
+                    { action: 'guide-clear' },
+                    { action: 'more' },
+                ],
+            },
+        }[mode];
+
+        if (!config || !config.controls.length || (selection && selection.isEditing)) {
+            toolbar.hidden = true;
+            menu.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            updateUxDebugState();
+            return;
+        }
+
+        label.textContent = config.label;
+        actions.innerHTML = config.controls
+            .map(
+                (item) => {
+                    const labelText = item.label || getToolbarActionLabel(item.action);
+                    return `
+                    <button
+                        type="button"
+                        class="floating-toolbar-button"
+                        data-toolbar-action="${item.action}"
+                        title="${labelText}"
+                        aria-label="${labelText}"
+                    ><i class="${getToolbarIconClass(item.action)}" aria-hidden="true"></i></button>
+                `;
+                },
+            )
+            .join('');
+        menu.innerHTML = getToolbarMenuActions(selection, 'floating')
+            .map(renderToolbarMenuAction)
+            .join('');
+        toolbar.hidden = false;
+        toolbarState.floatingToolbarVisible = true;
+        scheduleFloatingToolbarUpdate(selection);
+        updateUxDebugState();
+    }
+
+    function updateFloatingToolbarPosition(selection = getActiveObject()) {
+        ensureFloatingToolbarPortal();
+        const toolbar = document.getElementById('floatingObjectToolbar');
+        if (!toolbar || toolbar.hidden || !canvas) return;
+
+        const selectedObjects = getSelectedCanvasObjects();
+        if (!selectedObjects.length || selection?.isEditing) {
+            toolbar.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            return;
+        }
+
+        const objectScreenBox = getSelectionScreenBounds(selection || selectedObjects[0]);
+        if (!objectScreenBox) {
+            toolbar.hidden = true;
+            toolbarState.floatingToolbarVisible = false;
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            return;
+        }
+
+        const canvasElement = canvas.upperCanvasEl || canvas.lowerCanvasEl;
+        if (!canvasElement) return;
+
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        const selectionWidth = Math.max(0, objectScreenBox.right - objectScreenBox.left);
+        const toolbarWidth = toolbarRect.width || 0;
+        const toolbarHeight = toolbarRect.height || 0;
+        const gapPx = 12;
+        const centeredLeft = objectScreenBox.left + selectionWidth / 2 - toolbarWidth / 2;
+        const above = objectScreenBox.top - toolbarHeight - gapPx;
+        const below = objectScreenBox.bottom + gapPx;
+        const nextScreenLeft = Math.max(
+            12,
+            Math.min(centeredLeft, viewportWidth - toolbarWidth - 12),
+        );
+        const nextScreenTop = above >= 12
+            ? Math.max(12, Math.min(above, viewportHeight - toolbarHeight - 12))
+            : Math.max(12, Math.min(below, viewportHeight - toolbarHeight - 12));
+
+        toolbar.style.left = `${Math.round(nextScreenLeft)}px`;
+        toolbar.style.top = `${Math.round(nextScreenTop)}px`;
+        toolbar.style.right = 'auto';
+        toolbar.style.bottom = 'auto';
+        toolbarState.floatingToolbarX = Math.round(nextScreenLeft);
+        toolbarState.floatingToolbarY = Math.round(nextScreenTop);
+        toolbarState.floatingToolbarVisible = !toolbar.hidden;
+        syncFloatingToolbarDebugOverlay(
+            objectScreenBox,
+            {
+                left: Math.round(nextScreenLeft),
+                top: Math.round(nextScreenTop),
+                right: Math.round(nextScreenLeft + toolbarWidth),
+                bottom: Math.round(nextScreenTop + toolbarHeight),
+            },
+            gapPx,
+        );
+        if (activeToolbarMenu === 'floating') {
+            const menu = document.getElementById('floatingObjectToolbarMenu');
+            if (menu && !menu.hidden) {
+                toggleFloatingToolbarMenu();
+                toggleFloatingToolbarMenu();
+            }
+        }
+        updateUxDebugState();
+    }
+
+    function updateContextualSelectionToolbars(selection = getActiveObject()) {
+        renderFloatingToolbar(selection);
+    }
+
+    function runToolbarAction(action, source = 'contextual-toolbar') {
+        const selection = getActiveObject();
+        setLastToolbarAction(action);
+
+        switch (action) {
+            case 'add-text':
+                addText();
+                break;
+            case 'upload-image':
+                getOptionalElement('btnImage')?.click();
+                break;
+            case 'replace-image':
+                activateTab('image');
+                getOptionalElement('uploadImageBtn')?.click();
+                break;
+            case 'add-shape':
+                activateTab('shape');
+                focusSidebarControl('addRect');
+                break;
+            case 'background':
+                activateTab('design');
+                focusSidebarControl('canvasBg');
+                break;
+            case 'guides':
+                activateTab('guides');
+                focusSidebarControl('guideList');
+                break;
+            case 'templates':
+                document
+                    .getElementById('templateGrid')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                break;
+            case 'edit-text':
+                activateTab('text');
+                focusSidebarControl('fontFamily');
+                break;
+            case 'text-color':
+                activateTab('text');
+                document.querySelector('[data-target="textColor"]')?.click();
+                break;
+            case 'fill-color':
+                activateTab('shape');
+                document.querySelector('[data-target="fillColor"]')?.click();
+                break;
+            case 'stroke-color':
+                activateTab('shape');
+                document.querySelector('[data-target="strokeColor"]')?.click();
+                break;
+            case 'brightness':
+                activateTab('image');
+                focusSidebarControl('brightness');
+                break;
+            case 'contrast':
+                activateTab('image');
+                focusSidebarControl('contrast');
+                break;
+            case 'saturation':
+                activateTab('image');
+                focusSidebarControl('saturation');
+                break;
+            case 'blur':
+                activateTab('image');
+                focusSidebarControl('blur');
+                break;
+            case 'flip':
+                forEachSelectedCanvasObject((obj) => {
+                    if (!obj) return false;
+                    obj.set('flipX', !obj.flipX);
+                    updateObjectCoords(obj);
+                    return true;
+                });
+                if (canvas) {
+                    canvas.requestRenderAll();
+                    saveState();
+                    updateSelectionUI();
+                }
+                break;
+            case 'align-menu':
+                activateTab('design');
+                focusSidebarControl('alignCenter');
+                break;
+            case 'duplicate':
+                duplicateActiveObject();
+                break;
+            case 'delete':
+                deleteActiveObject();
+                break;
+            case 'position':
+                activateTab('design');
+                focusSidebarControl('posX');
+                break;
+            case 'font-controls':
+                activateTab('text');
+                focusSidebarControl('fontFamily');
+                break;
+            case 'filters':
+                activateTab('image');
+                focusSidebarControl('brightness');
+                break;
+            case 'opacity':
+                activateTab('design');
+                focusSidebarControl('opacity');
+                break;
+            case 'radius':
+                activateTab('shape');
+                focusSidebarControl('radius');
+                break;
+            case 'stroke-width':
+                activateTab('shape');
+                focusSidebarControl('strokeWidth');
+                break;
+            case 'align':
+                activateTab('design');
+                focusSidebarControl('alignCenter');
+                break;
+            case 'align-left':
+                getOptionalElement('alignLeft')?.click();
+                break;
+            case 'align-center':
+                getOptionalElement('alignCenter')?.click();
+                break;
+            case 'align-right':
+                getOptionalElement('alignRight')?.click();
+                break;
+            case 'align-top':
+                getOptionalElement('alignTop')?.click();
+                break;
+            case 'center-horizontal':
+                getOptionalElement('centerHorizontal')?.click();
+                break;
+            case 'center-vertical':
+                getOptionalElement('centerVertical')?.click();
+                break;
+            case 'bring-front':
+                getOptionalElement('bringFront')?.click();
+                break;
+            case 'send-back':
+                getOptionalElement('sendBack')?.click();
+                break;
+            case 'guide-toggle-visible':
+                getOptionalElement('toggleGuidesVisibility')?.click();
+                break;
+            case 'guide-toggle-snap':
+                getOptionalElement('toggleGuideSnap')?.click();
+                break;
+            case 'guide-clear':
+                getOptionalElement('clearAllGuides')?.click();
+                break;
+            case 'crop':
+                if (selection?.type === 'image') {
+                    openImageCropModal(selection);
+                }
+                break;
+            case 'animation':
+                activateTab('design');
+                focusSidebarControl('animPreset');
+                break;
+            case 'assistant':
+                document.getElementById('editingAssistantCard')?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                });
+                break;
+            case 'more':
+                if (source === 'floating-toolbar') {
+                    toggleFloatingToolbarMenu();
+                } else {
+                    toggleContextualToolbarMenu();
+                }
+                break;
+            default:
+                break;
+        }
+
+        if (action !== 'more') {
+            hideContextualToolbarMenu();
+        }
+
+        updateContextualSelectionToolbars(getActiveObject());
+        if (source === 'floating-toolbar') {
+            scheduleFloatingToolbarUpdate(getActiveObject());
+        }
+        updateUxDebugState(`toolbar:${action}`);
+    }
+
+    function handleToolbarFieldChange(field, value) {
+        const selection = getActiveObject();
+
+        switch (field) {
+            case 'fontFamily':
+                updateActiveObject('fontFamily', value);
+                break;
+            case 'fontSize':
+                handleFontSizeInput(value);
+                break;
+            case 'strokeWidth':
+                updateActiveObject('strokeWidth', Number(value || 0));
+                break;
+            case 'radius':
+                forEachSelectedCanvasObject((obj) => {
+                    if (!obj || !['rect', 'circle', 'triangle', 'polygon', 'path'].includes(String(obj.type || ''))) {
+                        return false;
+                    }
+                    const nextRadius = Number(value || 0);
+                    if (obj.type === 'circle') {
+                        obj.set({ radius: Math.max(1, nextRadius) });
+                    } else {
+                        obj.set({
+                            rx: nextRadius,
+                            ry: nextRadius,
+                        });
+                    }
+                    updateObjectCoords(obj);
+                    return true;
+                });
+                break;
+            default:
+                break;
+        }
+
+        setLastToolbarAction(`field:${field}`);
+        updateContextualSelectionToolbars(selection);
+        updateSelectionUI();
+    }
+
+    function getAssistantConfig(selection = getActiveObject()) {
+        const key = getSelectionModeKey(selection);
+        const selectedObjects = getSelectedCanvasObjects();
+
+        switch (key) {
+            case 'text':
+                return {
+                    title: 'Text selected',
+                    copy: 'Use the text panel to edit font, size, color, alignment, and spacing.',
+                    actions: [
+                        { label: 'Edit Text', run: () => { activateTab('text'); focusSidebarControl('fontFamily'); } },
+                        { label: 'Change Color', run: () => { activateTab('text'); focusSidebarControl('textColor'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'image':
+                return {
+                    title: 'Image selected',
+                    copy: 'Use the images panel to replace, crop, resize, or tweak filters.',
+                    actions: [
+                        { label: 'Replace Image', run: () => { activateTab('image'); getOptionalElement('uploadImageBtn')?.click(); } },
+                        { label: 'Crop', run: () => {
+                            activateTab('image');
+                            const image = getSelectionPrimaryObject((obj) => obj.type === 'image');
+                            if (image) openImageCropModal(image);
+                        } },
+                        { label: 'Filters', run: () => { activateTab('image'); focusSidebarControl('brightness'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'shape':
+                return {
+                    title: 'Shape selected',
+                    copy: 'Use the shapes panel to edit fill, border, size, and position.',
+                    actions: [
+                        { label: 'Fill Color', run: () => { activateTab('shape'); focusSidebarControl('fillColor'); } },
+                        { label: 'Border', run: () => { activateTab('shape'); focusSidebarControl('strokeColor'); } },
+                        { label: 'Size & Position', run: () => { activateTab('design'); focusSidebarControl('objW'); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'multi':
+                return {
+                    title: 'Multiple items selected',
+                    copy: 'Use alignment and positioning tools to arrange the selected items together.',
+                    actions: [
+                        { label: 'Align Center', run: () => { getOptionalElement('alignCenter')?.click(); } },
+                        { label: 'Bring Front', run: () => { getOptionalElement('bringFront')?.click(); } },
+                        { label: 'Send Back', run: () => { getOptionalElement('sendBack')?.click(); } },
+                        { label: 'Duplicate', run: () => duplicateActiveObject() },
+                        { label: 'Delete', run: () => deleteActiveObject() },
+                    ],
+                };
+            case 'guide':
+                return {
+                    title: 'Guide selected',
+                    copy: 'Use guide controls to hide, lock, delete, or change guide styling.',
+                    actions: [
+                        { label: 'Hide / Show', run: () => { activateTab('guides'); getOptionalElement('toggleGuidesVisibility')?.click(); } },
+                        { label: 'Snap On/Off', run: () => { activateTab('guides'); getOptionalElement('toggleGuideSnap')?.click(); } },
+                        { label: 'Clear Guides', run: () => { activateTab('guides'); getOptionalElement('clearAllGuides')?.click(); } },
+                    ],
+                };
+            default:
+                return {
+                    title: 'Start editing',
+                    copy: 'Select something on the board or choose an action below.',
+                    actions: [
+                        { label: 'Add Text', run: () => { getOptionalElement('addTextBtn')?.click(); } },
+                        { label: 'Upload Image', run: () => { getOptionalElement('btnImage')?.click(); } },
+                        { label: 'Add Shape', run: () => { activateTab('shape'); focusSidebarControl('addRect'); } },
+                        { label: 'Change Background', run: () => { activateTab('design'); focusSidebarControl('canvasBg'); } },
+                        { label: 'Guides / Alignment', run: () => { activateTab('guides'); focusSidebarControl('guideList'); } },
+                    ],
+                };
+        }
+    }
+
+    function renderEditingAssistant(selection = getActiveObject()) {
+        const card = document.getElementById('editingAssistantCard');
+        const modeEl = document.getElementById('editingAssistantMode');
+        const copyEl = document.getElementById('editingAssistantCopy');
+        const actionsEl = document.getElementById('editingAssistantActions');
+        if (!card || !modeEl || !copyEl || !actionsEl) return;
+
+        const config = getAssistantConfig(selection);
+        modeEl.textContent = config.title;
+        copyEl.textContent = config.copy;
+        actionsEl.innerHTML = '';
+        config.actions.slice(0, 5).forEach((action) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'editing-assistant-action';
+            button.textContent = action.label;
+            button.addEventListener('click', () => {
+                if (typeof action.run === 'function') {
+                    action.run();
+                    updateUxDebugState(`assistant:${action.label}`);
+                }
+            });
+            actionsEl.appendChild(button);
+        });
+    }
+
+    function getCurrentSelectionType() {
+        return getSelectionModeLabel();
+    }
+
+    function updateUxDebugState(reason = lastContextSwitchReason) {
+        const lowerCanvasEl = canvas?.lowerCanvasEl || null;
+        const upperCanvasEl = canvas?.upperCanvasEl || null;
+        const viewportTransform = Array.isArray(canvas?.viewportTransform)
+            ? canvas.viewportTransform.slice()
+            : null;
+
+        window.__creativeHonourEditorUxDebug = {
+            assetVersion:
+                window.EDITOR_APP_CONFIG?.scriptUrl ||
+                window.EDITOR_APP_CONFIG?.stylesUrl ||
+                'unknown',
+            get currentActiveTab() {
+                return getCurrentActiveTab();
+            },
+            get currentSelectionType() {
+                return getCurrentSelectionType();
+            },
+            get activeSidebarTab() {
+                return getCurrentActiveTab();
+            },
+            get contextualToolbarVisible() {
+                return toolbarState.contextualToolbarVisible;
+            },
+            get floatingToolbarVisible() {
+                return toolbarState.floatingToolbarVisible;
+            },
+            get floatingToolbarX() {
+                return toolbarState.floatingToolbarX;
+            },
+            get floatingToolbarY() {
+                return toolbarState.floatingToolbarY;
+            },
+            get floatingToolbarPortalToBody() {
+                const toolbar = document.getElementById('floatingObjectToolbar');
+                return Boolean(toolbar && toolbar.parentElement === document.body);
+            },
+            get currentZoom() {
+                return currentZoom;
+            },
+            get rightSidebarCollapsed() {
+                return rightSidebarCollapsed;
+            },
+            get leftSidebarCollapsed() {
+                return leftSidebarCollapsed;
+            },
+            get selectedObjectType() {
+                return getSelectionModeKey();
+            },
+            get selectedObjectName() {
+                return getSelectedObjectName();
+            },
+            get lastToolbarAction() {
+                return toolbarState.lastToolbarAction;
+            },
+            get isMobileLayout() {
+                return window.matchMedia?.('(max-width: 700px)').matches || false;
+            },
+            get isTabletLayout() {
+                return window.matchMedia?.('(min-width: 701px) and (max-width: 1100px)').matches || false;
+            },
+            lastContextSwitchReason: reason,
+            get hasEditingAssistantCard() {
+                return Boolean(document.getElementById('editingAssistantCard'));
+            },
+            get hasGuidePanel() {
+                return Boolean(document.getElementById('panel-guides'));
+            },
+        };
+
+        window.__creativeHonourEditorZoomDebug = {
+            designWidth,
+            designHeight,
+            designOrientation,
+            currentZoom,
+            fabricZoom: Number(canvas?.getZoom?.() || currentZoom || 1),
+            canvasWidth: Number(canvas?.getWidth?.() || designWidth || 0),
+            canvasHeight: Number(canvas?.getHeight?.() || designHeight || 0),
+            lowerCanvasWidth: Number(
+                lowerCanvasEl?.width ||
+                    lowerCanvasEl?.getAttribute?.('width') ||
+                    0,
+            ),
+            lowerCanvasHeight: Number(
+                lowerCanvasEl?.height ||
+                    lowerCanvasEl?.getAttribute?.('height') ||
+                    0,
+            ),
+            upperCanvasWidth: Number(
+                upperCanvasEl?.width ||
+                    upperCanvasEl?.getAttribute?.('width') ||
+                    0,
+            ),
+            upperCanvasHeight: Number(
+                upperCanvasEl?.height ||
+                    upperCanvasEl?.getAttribute?.('height') ||
+                    0,
+            ),
+            viewportTransform,
+            activeTemplateType: String(
+                currentPublishedTemplate?.category_slug ||
+                    currentPublishedTemplate?.template_type ||
+                    currentTemplateCategorySlug ||
+                    '',
+            ).trim(),
+            activeEditorMode: String(editorConfig.mode || ''),
+        };
     }
 
     function activateToolbar(btnId) {
@@ -18149,6 +20623,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function updateSelectionUI() {
         const obj = getActiveObject();
+        const selectedObjects = getSelectedCanvasObjects();
         if (!obj) {
             Object.values(inputIds).forEach((el) => {
                 if (el) el.value = '';
@@ -18156,6 +20631,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             syncAdvancedFillPanel(null);
             syncAnimationPanel(null);
             syncModularShapePanel(null);
+            activateContextualPanel('no-selection');
             return;
         }
 
@@ -18279,6 +20755,10 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         syncAnimationPanel(obj);
+        if (selectedObjects.length > 1) {
+            setSelectionEmptyStateVisible(false);
+        }
+        activateContextualPanel();
     }
 
     function centerNewObject(obj) {
@@ -18497,6 +20977,57 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         activateTab('shape');
     }
 
+    function isFabricTextObject(object) {
+        return Boolean(
+            object &&
+            ['i-text', 'textbox', 'text'].includes(String(object.type || '')),
+        );
+    }
+
+    function applyTextColorToObject(object, fill) {
+        if (!object) return false;
+
+        if (
+            ['activeSelection', 'group'].includes(String(object.type || '')) &&
+            typeof object.getObjects === 'function'
+        ) {
+            return object
+                .getObjects()
+                .filter(Boolean)
+                .reduce(
+                    (changed, child) => applyTextColorToObject(child, fill) || changed,
+                    false,
+                );
+        }
+
+        if (!isFabricTextObject(object)) {
+            return false;
+        }
+
+        const previousFill = String(object.fill || '');
+        object.set('fill', fill);
+
+        if (object.isEditing && typeof object.setSelectionStyles === 'function') {
+            object.setSelectionStyles({ fill });
+        }
+
+        if (object.styles && typeof object.styles === 'object') {
+            Object.values(object.styles).forEach((lineStyles) => {
+                if (!lineStyles || typeof lineStyles !== 'object') return;
+                Object.values(lineStyles).forEach((charStyle) => {
+                    if (charStyle && typeof charStyle === 'object') {
+                        charStyle.fill = fill;
+                    }
+                });
+            });
+        }
+
+        refreshTextObjectLayout(object);
+        updateObjectCoords(object);
+
+        return previousFill !== String(object.fill || '') || Boolean(object.styles);
+    }
+
     function applyColorToTarget(targetId, hex, opacity = null) {
         const color = normalizeHex(hex);
         if (!color) return;
@@ -18597,14 +21128,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
         let changed = false;
         selectedObjects.forEach((obj) => {
-            if (
-                targetId === 'textColor' &&
-                ['i-text', 'textbox', 'text'].includes(obj.type)
-            ) {
-                obj.set('fill', rgba);
-                refreshTextObjectLayout(obj);
-                updateObjectCoords(obj);
-                changed = true;
+            if (targetId === 'textColor') {
+                changed = applyTextColorToObject(obj, rgba) || changed;
             }
             if (targetId === 'fillColor' && isFillableObject(obj)) {
                 applyObjectFillConfig(
@@ -19662,7 +22187,25 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
         renderTemplateSidebar();
         clearCanvasBeforeTemplateLoad();
-        resizeCanvasKeepComposition(1920, 1080, true);
+        const templatePayloadForLoad = shouldUseCurrentTemplatePayload
+            ? currentPublishedTemplate.template_payload
+            : template.template_payload;
+        const productTemplateForLoad = getProductPanelDefinition(
+            shouldUseCurrentTemplatePayload ? currentPublishedTemplate : template,
+        )
+            ? shouldUseCurrentTemplatePayload ? currentPublishedTemplate : template
+            : null;
+        const productCanvasWidth = Number(templatePayloadForLoad?.width || 0);
+        const productCanvasHeight = Number(templatePayloadForLoad?.height || 0);
+        resizeCanvasKeepComposition(
+            productTemplateForLoad && productCanvasWidth > 0
+                ? productCanvasWidth
+                : 1920,
+            productTemplateForLoad && productCanvasHeight > 0
+                ? productCanvasHeight
+                : 1080,
+            true,
+        );
 
         try {
             const json = shouldUseCurrentTemplatePayload
@@ -19703,7 +22246,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     typeof loadedTemplateFillObject?.fill ||
                     '',
             });
-            canvas.loadFromJSON(normalizedJson, () => {
+            canvas.loadFromJSON(
+                sanitizeCanvasJsonBeforeLoad(normalizedJson),
+                () => {
                 replaceBoardBackgroundImagesWithEditableObjects();
                 syncBoardFillToBoardGeometry();
                 ensureTemplateTextLineBaselines(canvas);
@@ -19742,6 +22287,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     applyPattern: false,
                     target: boardFinishTarget || undefined,
                 });
+                setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
                 if (isTemplateMode) {
                     currentPublishedTemplate = template.persistedTemplateId
                         ? {
@@ -19749,14 +22295,60 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                             id: template.persistedTemplateId,
                             name: template.name,
                             description: template.description || '',
+                            category_id:
+                                template.categoryId ||
+                                template.category_id ||
+                                currentPublishedTemplate?.category_id ||
+                                null,
+                            category_slug:
+                                template.categorySlug ||
+                                template.category_slug ||
+                                currentTemplateCategorySlug ||
+                                currentPublishedTemplate?.category_slug ||
+                                null,
+                            category_name:
+                                template.categoryName ||
+                                template.category_name ||
+                                currentPublishedTemplate?.category_name ||
+                                '',
                             is_global: template.category === 'shared',
                             thumbnail_url: template.thumbnail || null,
                             template_payload: normalizedJson,
                             board_type_key: template.boardTypeKey || null,
                             board_style_key: template.boardStyleKey || null,
-                            board_size_key: sizeHydration.sizeKey || template.boardSizeKey || null,
+                            board_size_key:
+                                sizeHydration.sizeKey ||
+                                template.boardSizeKey ||
+                                null,
+                            width_mm:
+                                sizeHydration.widthMm ||
+                                template.widthMm ||
+                                null,
+                            height_mm:
+                                sizeHydration.heightMm ||
+                                template.heightMm ||
+                                null,
+                            variant_size_key:
+                                sizeHydration.sizeKey ||
+                                template.variantSizeKey ||
+                                template.boardSizeKey ||
+                                null,
+                            variant_size_label:
+                                template.variantSizeLabel ||
+                                formatBoardSizeLabel(
+                                    sizeHydration.sizeKey ||
+                                    template.variantSizeKey ||
+                                    template.boardSizeKey ||
+                                    '',
+                                ),
                             default_finish_key:
                                 detectedFinishKey || template.defaultFinishKey || null,
+                            price:
+                                Number.isFinite(Number(template.price))
+                                    ? Number(template.price)
+                                    : null,
+                            price_on_application:
+                                Boolean(template.priceOnApplication),
                             pricing_data: template.pricingData || {},
                         }
                         : null;
@@ -19851,7 +22443,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function saveCanvasAsTemplate() {
         if (!canvas) return null;
-        return canvas.toJSON(SERIALIZE_PROPS);
+        normalizeCanvasTextStylesForSerialization(canvas);
+        const serialized = canvas.toJSON(SERIALIZE_PROPS);
+        const productTemplate = getProductPanelDefinition(
+            currentPublishedTemplate || editorConfig.initialTemplate || {},
+        )
+            ? currentPublishedTemplate || editorConfig.initialTemplate
+            : null;
+        const originalPayload = productTemplate?.template_payload;
+        const originalWidth = Number(originalPayload?.width || 0);
+        const originalHeight = Number(originalPayload?.height || 0);
+
+        if (originalWidth > 0 && originalHeight > 0) {
+            serialized.width = originalWidth;
+            serialized.height = originalHeight;
+        }
+
+        return serialized;
     }
 
     function resolveActivePersistedTemplateId() {
@@ -19930,7 +22538,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         );
         clearCanvasBeforeTemplateLoad();
 
-        canvas.loadFromJSON(currentPublishedSlide.slide_payload, () => {
+        canvas.loadFromJSON(
+            sanitizeCanvasJsonBeforeLoad(currentPublishedSlide.slide_payload),
+            () => {
             replaceBoardBackgroundImagesWithEditableObjects();
             syncBoardFillToBoardGeometry();
             ensureTemplateTextLineBaselines(canvas);
@@ -19939,6 +22549,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 render: false,
                 save: false,
             });
+            setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
             const persistedTemplateId = currentPublishedSlide
                 ? currentPublishedSlide.template_id
                 : null;
@@ -19965,8 +22576,70 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         return true;
     }
 
-    function loadInitialTemplate() {
+    async function loadInitialTemplate() {
         if (!canvas || !currentPublishedTemplate) return false;
+
+        const exactTemplateEntry = createRemoteTemplateEntry(currentPublishedTemplate);
+        if (exactTemplateEntry) {
+            isInitialTemplateBootstrapPending = true;
+            window.__editorBootstrapState = `initial-template:route:${initialTemplateRouteId || exactTemplateEntry.persistedTemplateId || exactTemplateEntry.id}`;
+
+            try {
+                const initialSizeHydration = resolveTemplateHydrationSize(
+                    currentPublishedTemplate,
+                    currentPublishedTemplate.template_payload,
+                    currentPublishedTemplate.pricing_data || null,
+                );
+                honourBoardPricingState.boardTypeKey = String(
+                    currentPublishedTemplate.board_type_key ||
+                    exactTemplateEntry.boardTypeKey ||
+                    honourBoardPricingState.boardTypeKey ||
+                    '',
+                );
+                honourBoardPricingState.boardStyleKey = String(
+                    currentPublishedTemplate.board_style_key ||
+                    exactTemplateEntry.boardStyleKey ||
+                    honourBoardPricingState.boardStyleKey ||
+                    '',
+                );
+                honourBoardPricingState.sizeKey = String(
+                    initialSizeHydration.sizeKey ||
+                    currentPublishedTemplate.board_size_key ||
+                    exactTemplateEntry.boardSizeKey ||
+                    honourBoardPricingState.sizeKey ||
+                    '',
+                );
+                honourBoardPricingState.finishKey = String(
+                    currentPublishedTemplate.default_finish_key ||
+                    exactTemplateEntry.defaultFinishKey ||
+                    honourBoardPricingState.finishKey ||
+                    '',
+                );
+                honourBoardPricingState.templateId = exactTemplateEntry.id;
+                activeTemplateId = exactTemplateEntry.id;
+
+                setupHonourBoardPricingPanel({
+                    preferredSizeKey: honourBoardPricingState.sizeKey,
+                    preserveCurrentSizeKey: true,
+                });
+                renderTemplateSidebar();
+
+                await loadTemplate(exactTemplateEntry, {
+                    fitViewport: true,
+                });
+
+                hasLoadedInitialTemplate = true;
+                return true;
+            } catch (error) {
+                console.error('Initial route template load failed:', error);
+                return false;
+            } finally {
+                isInitialTemplateBootstrapPending = false;
+                window.__editorBootstrapState = hasLoadedInitialTemplate
+                    ? 'initial-template:loaded'
+                    : 'initial-template:failed';
+            }
+        }
 
         if (
             currentPublishedTemplate.board_type_key &&
@@ -20111,7 +22784,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             honourBoardPricingState.sizeKey =
                 initialSizeHydration.sizeKey ||
                 String(currentPublishedTemplate.board_size_key || '');
-            canvas.loadFromJSON(normalizedPayload, () => {
+            canvas.loadFromJSON(
+                sanitizeCanvasJsonBeforeLoad(normalizedPayload),
+                () => {
                 currentPublishedTemplate.template_payload = normalizedPayload;
                 replaceBoardBackgroundImagesWithEditableObjects();
                 syncBoardFillToBoardGeometry();
@@ -20151,6 +22826,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     applyPattern: false,
                     target: boardFinishTarget || undefined,
                 });
+                setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
                 activeTemplateId = currentPublishedTemplate
                     ? `db-template-${currentPublishedTemplate.id}`
                     : null;
@@ -20228,7 +22904,13 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         const defaults = isTemplateMode
             ? inferTemplateDetails()
             : { name: inferSlideName(), description: '' };
-        const details = await promptForDocumentDetails(defaults);
+        const details =
+            isTemplateMode &&
+            currentPublishedTemplate &&
+            String(currentPublishedTemplate.template_type || '').trim() ===
+                'plaque'
+                ? { confirmed: true, ...defaults }
+                : await promptForDocumentDetails(defaults);
 
         if (!details.confirmed || !details.name) return;
 
@@ -20267,7 +22949,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 : null;
 
             const payload = isTemplateMode
-                ? {
+                ? (() => {
+                    const sizeEntries = resolveSizeEntries();
+                    const selectedSizeEntry =
+                        sizeEntries[honourBoardPricingState.sizeKey] || null;
+                    const parsedSize =
+                        parseBoardSizeDimensions(
+                            honourBoardPricingState.sizeKey,
+                            selectedSizeEntry?.label || '',
+                        ) || {};
+
+                    return {
                     name: details.name,
                     description: details.description || '',
                     template_payload: saveCanvasAsTemplate(),
@@ -20278,10 +22970,32 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                         honourBoardPricingState.boardStyleKey || null,
                     board_size_key:
                         honourBoardPricingState.sizeKey || null,
+                    width_mm:
+                        parsedSize.width || selectedSizeEntry?.widthMm || null,
+                    height_mm:
+                        parsedSize.height ||
+                        selectedSizeEntry?.heightMm ||
+                        null,
+                    variant_size_key:
+                        honourBoardPricingState.sizeKey || null,
+                    variant_size_label:
+                        selectedSizeEntry?.label ||
+                        formatBoardSizeLabel(
+                            honourBoardPricingState.sizeKey || '',
+                        ) ||
+                        null,
                     default_finish_key:
                         getSelectedBoardFinishCanonicalKey() || null,
+                    price:
+                        selectedSizeEntry?.price === 'POA'
+                            ? null
+                            : selectedSizeEntry?.price ?? null,
+                    price_on_application:
+                        selectedSizeEntry?.price === 'POA' ||
+                        Boolean(selectedSizeEntry?.priceOnApplication),
                     pricing_data: getPricingData(),
-                }
+                    };
+                })()
                 : {
                     name: details.name,
                     template_id: resolveActivePersistedTemplateId(),
@@ -20344,7 +23058,23 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
             if (response && response.data) {
                 if (isTemplateMode) {
-                    currentPublishedTemplate = response.data;
+                    currentPublishedTemplate = {
+                        ...(currentPublishedTemplate || {}),
+                        ...response.data,
+                        category_id:
+                            response.data.category_id ||
+                            currentPublishedTemplate?.category_id ||
+                            null,
+                        category_slug:
+                            response.data.category_slug ||
+                            currentPublishedTemplate?.category_slug ||
+                            currentTemplateCategorySlug ||
+                            null,
+                        category_name:
+                            response.data.category_name ||
+                            currentPublishedTemplate?.category_name ||
+                            '',
+                    };
                     currentPublishedTemplate.name = details.name;
                     currentPublishedTemplate.description =
                         details.description || '';
@@ -20506,6 +23236,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
 
         canvas.setDimensions({ width: newWidth, height: newHeight });
+        setDesignCanvasSize(newWidth, newHeight);
         document.getElementById('frameW').value = newWidth;
         document.getElementById('frameH').value = newHeight;
         canvas.requestRenderAll();
@@ -20515,7 +23246,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function updateOrientationButton() {
         if (!canvas) return;
-        const isLandscape = canvas.width >= canvas.height;
+        const isLandscape = designOrientation !== 'portrait';
         const label = document.getElementById('orientationLabel');
         const button = document.getElementById('btnOrientation');
         if (label) label.textContent = isLandscape ? 'Landscape' : 'Portrait';
@@ -20528,7 +23259,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
     function toggleOrientation() {
         if (!canvas) return;
         stopAnimationPreview(true);
-        if (canvas.width >= canvas.height) {
+        if (designOrientation !== 'portrait') {
             resizeCanvasKeepComposition(1080, 1920, false, true);
             document.getElementById('frameRatio').value = '9:16';
         } else {
@@ -21178,6 +23909,40 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             activateToolbar('btnShapes');
             activateTab('shape');
         });
+        addOptionalElementListener('emptyAddText', 'click', () => {
+            const addTextButton = getOptionalElement('addTextBtn');
+            const toolbarTextButton = getOptionalElement('btnText');
+            if (addTextButton) {
+                addTextButton.click();
+                return;
+            }
+            if (toolbarTextButton) {
+                toolbarTextButton.click();
+                return;
+            }
+            addText();
+        });
+        addOptionalElementListener('emptyUploadImage', 'click', () => {
+            const toolbarImageButton = getOptionalElement('btnImage');
+            const uploadInput = getOptionalElement('imageUpload');
+            if (toolbarImageButton) {
+                toolbarImageButton.click();
+                return;
+            }
+            uploadInput?.click();
+        });
+        addOptionalElementListener('emptyAddShape', 'click', () => {
+            activateToolbar('btnShapes');
+            activateTab('shape');
+        });
+        addOptionalElementListener('emptyChangeBackground', 'click', () => {
+            activateTab('design');
+            focusSidebarControl('canvasBg');
+        });
+        addOptionalElementListener('emptyOpenGuides', 'click', () => {
+            activateTab('guides');
+            focusSidebarControl('guideList');
+        });
         addOptionalElementListener('btnImage', 'click', () =>
             getOptionalElement('imageUpload')?.click(),
         );
@@ -21191,12 +23956,12 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
         addOptionalElementListener('btnReset', 'click', resetCanvas);
         addOptionalElementListener('btnZoomIn', 'click', () => {
-            currentZoom = clamp(currentZoom + 0.1, 0.2, 1.4);
+                currentZoom = clamp(currentZoom + 0.1, 0.2, 2.0);
             applyCanvasZoom();
             activateToolbar('btnZoomIn');
         });
         addOptionalElementListener('btnZoomOut', 'click', () => {
-            currentZoom = clamp(currentZoom - 0.1, 0.2, 1.4);
+                currentZoom = clamp(currentZoom - 0.1, 0.2, 2.0);
             applyCanvasZoom();
             activateToolbar('btnZoomOut');
         });
@@ -21223,6 +23988,68 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         exportEmailModal?.addEventListener('click', (event) => {
             if (event.target === exportEmailModal) {
                 closeExportEmailModal();
+            }
+        });
+
+        addOptionalElementListener('toggleLeftSidebar', 'click', () =>
+            toggleSidebar('left'),
+        );
+        addOptionalElementListener('toggleRightSidebar', 'click', () =>
+            toggleSidebar('right'),
+        );
+        addOptionalElementListener('restoreLeftSidebar', 'click', () =>
+            toggleSidebar('left'),
+        );
+        addOptionalElementListener('restoreRightSidebar', 'click', () =>
+            toggleSidebar('right'),
+        );
+
+        const floatingToolbarActions = document.getElementById(
+            'floatingObjectToolbarActions',
+        );
+        const floatingToolbarMenu = document.getElementById(
+            'floatingObjectToolbarMenu',
+        );
+
+        const resolveToolbarAction = (target) => {
+            const action = target?.closest?.('[data-toolbar-action]')?.dataset
+                ?.toolbarAction;
+            if (action) {
+                return action;
+            }
+
+            const field = target?.closest?.('[data-toolbar-field]')?.dataset
+                ?.toolbarField;
+            if (field) {
+                return field;
+            }
+
+            return '';
+        };
+
+        floatingToolbarActions?.addEventListener('click', (event) => {
+            const action = resolveToolbarAction(event.target);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            runToolbarAction(action, 'floating-toolbar');
+        });
+
+        floatingToolbarMenu?.addEventListener('click', (event) => {
+            const action = resolveToolbarAction(event.target);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            runToolbarAction(action, 'floating-toolbar');
+        });
+
+        document.addEventListener('click', (event) => {
+            const target = event.target;
+            if (
+                !target?.closest?.('#floatingObjectToolbar') &&
+                !target?.closest?.('#floatingObjectToolbarMenu')
+            ) {
+                hideContextualToolbarMenu();
             }
         });
 
@@ -21263,7 +24090,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         });
 
         boardFinishSelect?.addEventListener('change', (event) => {
-            setBoardFinish(event.target.value, 'board-select');
+            const nextFinishKey = String(event.target.value || '');
+            setBoardFinish(nextFinishKey, 'board-select');
+            loadBoardVariantForCurrentSelection({
+                finishKey: nextFinishKey,
+                allowPrototypeFallback: true,
+            }).catch((error) => {
+                console.error(
+                    'Template reload failed after finish change:',
+                    error,
+                );
+            });
         });
 
         boardSizeSelect?.addEventListener('change', async (event) => {
@@ -21398,6 +24235,18 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             addShape('modular-shape'),
         );
         addOptionalElementListener('addLine', 'click', () => addShape('line'));
+        addOptionalElementListener('selectionQuickAddText', 'click', addText);
+        addOptionalElementListener('selectionQuickUploadImage', 'click', () =>
+            getOptionalElement('btnImage')?.click(),
+        );
+        addOptionalElementListener('selectionQuickAddShape', 'click', () => {
+            activateTab('shape');
+            focusSidebarControl('addRect');
+        });
+        addOptionalElementListener('selectionQuickOpenGuides', 'click', () => {
+            activateTab('guides');
+            focusSidebarControl('guideList');
+        });
 
         ensureCanvasSizePanel();
         ensureModularShapePanel();
@@ -21962,17 +24811,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
 
     function bindCanvasEvents() {
         if (!canvas) return;
-        canvas.on('after:render', renderCanvasSnapGuides);
+        canvas.on('after:render', () => {
+            renderCanvasSnapGuides();
+            scheduleFloatingToolbarUpdate();
+        });
         canvas.on('selection:created', () => {
             clearCanvasSnapGuides();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('selection:updated', () => {
             clearCanvasSnapGuides();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('selection:cleared', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
+            hideContextualToolbarMenu();
+            const floatingToolbar = document.getElementById('floatingObjectToolbar');
+            if (floatingToolbar) {
+                floatingToolbar.hidden = true;
+            }
+            syncFloatingToolbarDebugOverlay(null, null, null);
+            toolbarState.floatingToolbarVisible = false;
             clearCanvasSnapGuides();
             if (canvas) canvas.defaultCursor = 'default';
             updateSelectionUI();
@@ -21996,9 +24858,17 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             if (!event?.target || !isModularShapeObject(event.target)) {
                 hideControlTooltip();
             }
+
+            if (event?.target && hoverLabelState.visible) {
+                const label = getHoverLabelForObject(event.target);
+                if (label) {
+                    showHoverObjectLabel(label, event);
+                }
+            }
         });
         canvas.on('mouse:down', (event) => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             if (!event?.target) {
                 applyCanvasDragSelectionTheme();
             }
@@ -22048,9 +24918,11 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 allowSnapping: false,
                 clearDelay: 120,
             });
+            scheduleFloatingToolbarUpdate(clickedTarget || getActiveObject());
         });
         canvas.on('mouse:out', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             snapGuidePointerState.clickTarget = null;
             snapGuidePointerState.dragged = false;
             clearCanvasSnapGuides();
@@ -22064,11 +24936,20 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                     event?.e || event,
                     'modular-shape-hint',
                 );
+                hideHoverObjectLabel();
+                return;
+            }
+
+            const label = getHoverLabelForObject(event?.target);
+            if (label) {
+                canvas.defaultCursor = 'default';
+                showHoverObjectLabel(label, event);
             }
         });
         canvas.on('mouse:dblclick', (event) => {
             if (isModularShapeObject(event?.target)) {
                 hideControlTooltip();
+                hideHoverObjectLabel();
                 canvas.setActiveObject(event.target);
                 toggleModularPolygonEditMode(event.target);
                 updateSelectionUI();
@@ -22081,20 +24962,24 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 keepObjectWithinCanvasBounds(event.target);
                 applyCanvasSnappingAndMeasurements(event.target);
                 keepObjectWithinCanvasBounds(event.target);
+                scheduleFloatingToolbarUpdate(event.target);
             }
         });
         canvas.on('object:scaling', () => {
             hideControlTooltip();
             snapGuidePointerState.dragged = true;
             clearCanvasSnapGuides();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('object:rotating', () => {
             hideControlTooltip();
             snapGuidePointerState.dragged = true;
             clearCanvasSnapGuides();
+            scheduleFloatingToolbarUpdate();
         });
         canvas.on('before:transform', () => {
             hideControlTooltip();
+            hideHoverObjectLabel();
             clearCanvasSnapGuides();
         });
         canvas.on('object:modified', () => {
@@ -22108,6 +24993,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             }
             saveState();
             updateSelectionUI();
+            scheduleFloatingToolbarUpdate(activeObject);
             syncEditorDrivenOptionalExtras();
             syncEditorWatermarkOverlay();
         });
@@ -22212,7 +25098,9 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             showStatus('Loading Fabric.js editor…', 'info', true);
             await ensureFabricLoaded();
             clearStatus();
+            patchFabricTextBaselineHandling();
             setupFabricCustomControls();
+            ensureFloatingToolbarPortal();
 
             canvas = new window.fabric.Canvas('canvas', {
                 width: 1920,
@@ -22221,6 +25109,7 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
                 preserveObjectStacking: true,
                 selection: true,
             });
+            setDesignCanvasSize(canvas.getWidth(), canvas.getHeight());
             applyCanvasDragSelectionTheme();
 
             guideManager = createGuideManager({ canvas });
@@ -22236,13 +25125,30 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
             syncSelectionControlInputs();
             syncGuideInputs();
             applySelectionControlTheme({}, { silent: true });
+            loadSidebarLayoutState();
+            applySidebarLayoutState({ persist: false });
+            updateContextualSelectionToolbars();
             fitCanvasToViewport({ preserveCenter: false });
             bindCanvasEvents();
+            if (workspaceViewport) {
+                const handleWorkspaceScroll = () => {
+                    scheduleFloatingToolbarUpdate();
+                };
+                workspaceViewport.addEventListener('scroll', handleWorkspaceScroll, {
+                    passive: true,
+                });
+                cleanupTasks.push(() => {
+                    workspaceViewport.removeEventListener('scroll', handleWorkspaceScroll);
+                });
+            }
+            addWindowListener('resize', () => {
+                scheduleFloatingToolbarUpdate();
+            });
             updateOrientationButton();
             syncPublishButtonLabel();
             await Promise.all([syncRemoteTemplates(), syncRemoteImages()]);
             if (isTemplateMode) {
-                loadInitialTemplate();
+                await loadInitialTemplate();
             } else {
                 loadInitialSlide();
             }
@@ -22315,6 +25221,8 @@ window.mountCreativeHonourEditor = function mountCreativeHonourEditor() {
         }
     }
     bindCommonEvents();
+    renderEditingAssistant();
+    updateUxDebugState('boot');
     ensureAdvancedFillPanel();
     ensureExportMenu();
     buildSwatches();

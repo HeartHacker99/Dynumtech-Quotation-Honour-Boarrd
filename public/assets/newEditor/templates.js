@@ -4176,6 +4176,43 @@
             ),
         );
 
+        if (boardTypeKey === 'glass-effect' && styleKey === 'straight-top') {
+            const glassSubtitleTop =
+                layout.top + layout.headerTop + layout.subtitleGap + 20;
+            const glassSubtitleFontSize = Math.max(
+                14,
+                Math.min(18, Math.round(layout.subtitleFontSize * 0.68)),
+            );
+            const glassSubtitlePositions = [0.2, 0.35, 0.5, 0.65, 0.8];
+
+            ['Sub Title A', 'Sub Title B', 'Sub Title C', 'Sub Title D', 'Sub Title E'].forEach(
+                (subtitle, index) => {
+                    objects.push(
+                        markBoardObject(
+                            setCommonTextOptions(
+                                new fabric.IText(subtitle, {
+                                    left:
+                                        layout.left +
+                                        layout.plaqueWidth *
+                                            glassSubtitlePositions[index],
+                                    top: glassSubtitleTop,
+                                    originX: 'center',
+                                    fontFamily: 'Georgia',
+                                    fontSize: glassSubtitleFontSize,
+                                    fontWeight: '400',
+                                    fill: subFill,
+                                }),
+                                `subtitle-${String.fromCharCode(97 + index)}`,
+                            ),
+                            'board-subtitle',
+                            styleKey,
+                            layout.sizeKey,
+                        ),
+                    );
+                },
+            );
+        }
+
         const headingRule = new fabric.Line(
             [
                 layout.left + layout.plaqueWidth * 0.22,

@@ -31,10 +31,10 @@ class PublicQuoteExportRequest extends FormRequest
             'customer_email' => ['required', 'email', 'max:255'],
             'organization_name' => ['nullable', 'string', 'max:255'],
             'delivery_address' => ['nullable', 'required_with:delivery_option_id', 'string'],
-            'board_type_key' => ['required', 'string', 'max:255'],
-            'board_style_key' => ['required', 'string', 'max:255'],
+            'board_type_key' => [Rule::requiredIf($this->isHonourBoardExport()), 'nullable', 'string', 'max:255'],
+            'board_style_key' => [Rule::requiredIf($this->isHonourBoardExport()), 'nullable', 'string', 'max:255'],
             'finish_key' => ['nullable', 'string', 'max:255'],
-            'size_key' => ['required', 'string', 'max:255'],
+            'size_key' => [Rule::requiredIf($this->isHonourBoardExport()), 'nullable', 'string', 'max:255'],
             'extras' => ['nullable', 'array'],
             'quote_payload' => ['nullable', 'array'],
             'preview_image_data' => ['nullable', 'required_without:preview_image_file', 'string'],
@@ -49,5 +49,18 @@ class PublicQuoteExportRequest extends FormRequest
             'preview_image_file.max' => 'The quote preview image is too large. Please try exporting again with a smaller preview.',
             'pdf_file.max' => 'The generated PDF is too large to upload. Please reduce the artwork size and try again.',
         ];
+    }
+
+    protected function isHonourBoardExport(): bool
+    {
+        $templateId = $this->input('template_id');
+
+        if (! $templateId) {
+            return true;
+        }
+
+        $template = Template::query()->with('category')->find($templateId);
+
+        return $template?->category?->slug === 'honour-boards';
     }
 }

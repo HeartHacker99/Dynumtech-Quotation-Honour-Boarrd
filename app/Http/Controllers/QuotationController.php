@@ -186,7 +186,13 @@ class QuotationController extends Controller
                 'name' => $template->name,
                 'board_type_key' => $template->board_type_key,
                 'board_style_key' => $template->board_style_key,
+                'width_mm' => $template->width_mm,
+                'height_mm' => $template->height_mm,
+                'variant_size_key' => $template->variant_size_key,
+                'variant_size_label' => $template->variant_size_label,
                 'default_finish_key' => $template->default_finish_key,
+                'price' => $template->price !== null ? (float) $template->price : null,
+                'price_on_application' => $template->price_on_application,
                 'pricing_data' => $settings->applyOptionalExtraPricingToPricingData(
                     is_array($template->pricing_data) ? $template->pricing_data : [],
                 ),

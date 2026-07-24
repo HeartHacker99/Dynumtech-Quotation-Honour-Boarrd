@@ -8,7 +8,9 @@ import type { BreadcrumbItem } from '@/types';
 defineProps<{
     isSuperAdmin: boolean;
     editorLaunchUrl: string;
+    categories: Array<Record<string, unknown>>;
     templateCatalog: Array<Record<string, unknown>>;
+    categorySchema: Record<string, unknown>;
 }>();
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -32,7 +34,9 @@ const breadcrumbs: BreadcrumbItem[] = [
                 mode="create"
                 :is-super-admin="isSuperAdmin"
                 :editor-launch-url="editorLaunchUrl"
+                :categories="categories as never"
                 :template-catalog="templateCatalog as never"
+                :category-schema="categorySchema as never"
             />
         </div>
     </AppLayout>

@@ -27,7 +27,7 @@
             <div class="toolbar">
                 <button class="tool" id="btnUndo"><i class="fa-solid fa-rotate-left"></i><span>Undo</span></button>
                 <button class="tool" id="btnText"><i class="fa-solid fa-t"></i><span>Text</span></button>
-                <button class="tool" id="btnImage"><i class="fa-regular fa-image"></i><span>Image</span></button>
+                <button class="tool" id="btnImage"><i class="fa-regular fa-image"></i><span>Images</span></button>
                 <button class="tool" id="btnShapes"><i class="fa-regular fa-square"></i><span>Shapes</span></button>
                 <div class="divider"></div>
                 <button class="tool" id="btnZoomIn"><i class="fa-solid fa-magnifying-glass-plus"></i><span>Zoom In</span></button>
@@ -66,10 +66,11 @@
 
             <aside class="panel right-panel">
                 <div class="tabs">
-                    <button class="tab active" data-tab="design">Design</button>
+                    <button class="tab active" data-tab="design">Canvas / Background</button>
                     <button class="tab" data-tab="text">Text</button>
-                    <button class="tab" data-tab="image">Image</button>
-                    <button class="tab" data-tab="shape">Shape</button>
+                    <button class="tab" data-tab="image">Images</button>
+                    <button class="tab" data-tab="shape">Shapes</button>
+                    <button class="tab" data-tab="guides">Guides / Alignment</button>
                 </div>
 
                 <div class="icon-strip">
@@ -83,8 +84,39 @@
                     <button class="icon-btn" id="sendBack" title="Send back"><i class="fa-solid fa-clone"></i></button>
                 </div>
 
+                <div class="editing-assistant-card" id="editingAssistantCard">
+                    <div class="editing-assistant-head">
+                        <span class="editing-assistant-kicker">Editing Assistant</span>
+                        <span class="editing-assistant-mode" id="editingAssistantMode">Start editing</span>
+                    </div>
+                    <p class="editing-assistant-copy" id="editingAssistantCopy">Select something on the board or choose an action below.</p>
+                    <div class="editing-assistant-actions" id="editingAssistantActions">
+                        <button type="button" class="editing-assistant-action" data-assistant-action="add-text">Add Text</button>
+                        <button type="button" class="editing-assistant-action" data-assistant-action="upload-image">Upload Image</button>
+                        <button type="button" class="editing-assistant-action" data-assistant-action="add-shape">Add Shape</button>
+                        <button type="button" class="editing-assistant-action" data-assistant-action="background">Change Background</button>
+                        <button type="button" class="editing-assistant-action" data-assistant-action="guides">Guides / Alignment</button>
+                    </div>
+                </div>
+
+                <div class="selection-empty-state" id="selectionEmptyState" hidden>
+                    <div class="selection-empty-state-head">
+                        <span class="selection-empty-state-title">Start editing</span>
+                        <span class="selection-empty-state-subtitle">Pick a starting action, then select something on the canvas.</span>
+                    </div>
+                    <div class="selection-empty-state-actions">
+                        <button type="button" id="emptyAddText">Add Text</button>
+                        <button type="button" id="emptyUploadImage">Upload Image</button>
+                        <button type="button" id="emptyAddShape">Add Shape</button>
+                        <button type="button" id="emptyChangeBackground">Change Background</button>
+                        <button type="button" id="emptyOpenGuides">Open Guides</button>
+                    </div>
+                </div>
+
                 <div class="panel-body active" id="panel-design">
+                    <p class="panel-context-hint" id="panelDesignHint">Canvas / Background controls appear here when nothing is selected.</p>
                     <div class="block">
+                        <div class="block-head"><span>Canvas / Background</span><span class="muted"><i class="fa-solid fa-palette"></i></span></div>
                         <div class="form-row">
                             <label>Frame Ratio</label>
                             <select class="select" id="frameRatio">
@@ -158,7 +190,7 @@
                     </div>
 
                     <div class="block">
-                        <div class="block-head"><span>Dimensions</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
+                        <div class="block-head"><span>Size &amp; Position</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
                         <div class="split-2">
                             <select class="select"><option>Left</option><option>Center</option><option>Right</option></select>
                             <select class="select"><option>Top</option><option>Middle</option><option>Bottom</option></select>
@@ -248,6 +280,7 @@
                 </div>
 
                 <div class="panel-body" id="panel-text">
+                    <p class="panel-context-hint" id="panelTextHint">Editing text. Use these controls to change font, size, color, and alignment.</p>
                     <div class="block">
                         <div class="block-head"><span>Text</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
                         <div class="form-row">
@@ -305,8 +338,9 @@
                 </div>
 
                 <div class="panel-body" id="panel-image">
+                    <p class="panel-context-hint" id="panelImageHint">Editing image. Replace, crop, resize, or adjust image filters here.</p>
                     <div class="block">
-                        <div class="block-head"><span>Image</span><span class="muted"><i class="fa-solid fa-xmark" id="deleteImage"></i></span></div>
+                        <div class="block-head"><span>Images</span><span class="muted"><i class="fa-solid fa-xmark" id="deleteImage"></i></span></div>
                         <div class="quick-actions">
                             <button type="button" id="resetImage">Reset</button>
                             <button type="button" id="duplicateImage">Duplicate</button>
@@ -339,8 +373,9 @@
                 </div>
 
                 <div class="panel-body" id="panel-shape">
+                    <p class="panel-context-hint" id="panelShapeHint">Editing shape. Change fill, border, radius, and position here.</p>
                     <div class="block">
-                        <div class="block-head"><span>Add shapes</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
+                        <div class="block-head"><span>Shapes</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
                         <div class="shape-tools">
                             <button class="shape-add" id="addRect">Rectangle</button>
                             <button class="shape-add" id="addCircle">Circle</button>
@@ -382,6 +417,36 @@
                     <div class="block">
                         <div class="block-head"><span>Radius</span><span class="muted"><i class="fa-solid fa-ellipsis"></i></span></div>
                         <input class="field" id="shapeRadius" type="number" value="0">
+                    </div>
+                </div>
+
+                <div class="panel-body" id="panel-guides">
+                    <p class="panel-context-hint" id="panelGuidesHint">Drag from the rulers to create guides. Use guides to align text, images, and shapes.</p>
+                    <div class="block">
+                        <div class="block-head"><span>Guides / Alignment</span><span class="muted"><span class="guide-count-chip" id="guideCountChip">0</span></span></div>
+                        <div class="guide-toolbar">
+                            <button class="ghost-btn guide-toolbar-btn" id="toggleGuidesVisibility" type="button">Hide guides</button>
+                            <button class="ghost-btn guide-toolbar-btn" id="toggleGuideSnap" type="button">Snap On</button>
+                            <button class="ghost-btn guide-toolbar-btn" id="clearAllGuides" type="button">Clear all</button>
+                        </div>
+                        <div class="guide-defaults">
+                            <div class="guide-default-hint">Drag from the rulers to create guides. Use guides to align text, images, and shapes.</div>
+                            <div class="guide-color-grid">
+                                <div class="color-control guide-color-control">
+                                    <button class="swatch-btn js-color-trigger" data-target="horizontalGuideColor"><span id="swatch-horizontalGuideColor" style="background:#2f86ff"></span></button>
+                                    <input class="color-text js-color-hex" id="horizontalGuideColor" value="#2F86FF" />
+                                    <input class="field" id="horizontalGuideColorOpacity" type="hidden" value="100">
+                                    <button class="icon-btn" data-clear="horizontalGuideColor" type="button"><i class="fa-solid fa-minus"></i></button>
+                                </div>
+                                <div class="color-control guide-color-control">
+                                    <button class="swatch-btn js-color-trigger" data-target="verticalGuideColor"><span id="swatch-verticalGuideColor" style="background:#2f86ff"></span></button>
+                                    <input class="color-text js-color-hex" id="verticalGuideColor" value="#2F86FF" />
+                                    <input class="field" id="verticalGuideColorOpacity" type="hidden" value="100">
+                                    <button class="icon-btn" data-clear="verticalGuideColor" type="button"><i class="fa-solid fa-minus"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="guide-list" id="guideList"></div>
                     </div>
                 </div>
             </aside>

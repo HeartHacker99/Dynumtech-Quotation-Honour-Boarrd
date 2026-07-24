@@ -1,88 +1,77 @@
-# PDF Export Performance Log
+# Creative Honour Boards Editor Stabilization Plan
 
-## 2026-05-10
+## Files Found
 
-### Root cause
-- The PDF export path was rasterizing the Fabric canvas as a high-resolution PNG with `multiplier = 2`, loading that PNG data URL back into an `Image`, drawing it to a second canvas, exporting another PNG data URL, and then passing that PNG into `jsPDF.addImage`.
-- That forced large base64 PNG encode/decode work before `jsPDF` received the board preview. For normal opaque quotation PDFs, PNG transparency is unnecessary because the export is drawn onto a white background.
-- The logo/watermark image was also fetched and decoded on each export instead of being reused across repeated exports in the same editor session.
-- There was no step-level timing, so the prior 42-43 second browser Network timing could not be attributed to specific export stages before this patch.
+- `resources/views/editor/workspace.blade.php`
+  - Legacy Blade editor shell.
+  - Directly loads `public/assets/editor/runtime.js` with `filemtime(...)`.
+  - Still contains a hard-coded plaque details panel.
+- `resources/js/components/editor/editorMarkup.ts`
+  - Current generated editor shell used by the Inertia/editor workspace.
+  - Owns the left product/category/template controls and the right editor panels.
+  - Contains hard-coded plaque and medal details panels.
+- `public/assets/editor/runtime.js`
+  - Browser-facing editor runtime currently served by the Blade shell.
+  - Owns template loading, category filtering, orientation changes, canvas sizing, object movement, guide snapping, plaque/medal panel injection, save/load, and publish/export behavior.
+- `public/assets/editor/style.css`
+  - Editor layout and panel styling.
+  - No direct product config logic found.
+- `tests/js/editorRuntimeRegressionGuards.test.mjs`
+  - Existing source-level runtime guard suite for editor regressions.
 
-### Changes made
-- Added browser console timing logs for the full PDF flow:
-  - user click/export start
-  - jsPDF load
-  - canvas/export bounds
-  - Fabric canvas raster export
-  - image hydration
-  - watermark/background overlay
-  - PDF preview `toDataURL`
-  - template/slide payload building
-  - jsPDF creation
-  - asset/logo load and decode
-  - `addImage` calls
-  - PDF blob generation
-  - upload file preparation
-  - frontend request/response
-  - save/download generation
-- Added Laravel log timing for:
-  - server request receipt
-  - template/delivery loading
-  - quotation database upsert
-  - PDF storage
-  - preview storage
-  - response generation
-- Switched only PDF board preview rasterization from PNG to JPEG.
-- Capped normal PDF raster multiplier at `1.25`; PNG/JPEG image exports still use the existing `2` multiplier.
-- Kept `jsPDF` compression enabled and passed the preview as `JPEG` to `addImage`.
-- Cached fetched logo data URLs and decoded image elements for repeated exports in one editor session.
-- Added duplicate export protection so repeated clicks do not launch concurrent PDF generations.
+## Simplification Plan
 
-### Timing evidence
-- Before this patch: browser Network tab reportedly showed the `pdf` request taking around `42-43s`. No step-level timings existed in code, so exact pre-patch stage timings were not available.
-- After patch, simple/default quote export:
-  - total browser PDF flow: `1412.3 ms`
-  - Fabric canvas `toDataURL`: `74.8 ms`
-  - PDF preview canvas `toDataURL`: `111.1 ms`
-  - logo fetch/blob: `415.7 ms`
-  - logo `jsPDF.addImage`: `430.4 ms`
-  - board preview `jsPDF.addImage`: `3.2 ms`
-  - PDF blob output: `12.4 ms`
-  - frontend upload preparation: `48.5 ms`
-  - server/browser request-response: `168.1 ms`
-  - server response generation: `51.5 ms`
-- After patch, loaded Traditional Wooden Boards / Straight Top template with wood/pattern background:
-  - total browser PDF flow: `785.4 ms`
-  - Fabric canvas `toDataURL`: `71.5 ms`
-  - PDF preview canvas `toDataURL`: `44.1 ms`
-  - asset/logo cache hits: `0.4 ms` combined
-  - logo `jsPDF.addImage`: `345.1 ms`
-  - board preview `jsPDF.addImage`: `12.3 ms`
-  - PDF blob output: `12.1 ms`
-  - frontend upload preparation: `62.1 ms`
-  - server/browser request-response: `193.9 ms`
-  - server response generation: `52.9 ms`
+- Preserve the Honour Board configuration path:
+  - Product Category
+  - Board type
+  - Board style
+  - Board finish
+  - Board size
+  - Existing delivery/pricing controls
+- Simplify non-Honour Board categories:
+  - Keep Product Category.
+  - Keep Template Preset through the template cards/library.
+  - Keep Orientation through the existing orientation button where available.
+  - Keep Size only if backed by the existing artboard/template size flow.
+- Remove/hide the product-specific details panels:
+  - Plaque Details panel.
+  - Medal Details panel.
+  - Ribbon left/right color controls.
+  - Medal body/inner-ring/center color controls.
+  - Material readouts.
+  - Plaque engraving/detail inputs.
+- Do not delete database fields, seeded payload data, or template schema metadata.
+- Treat medal/plaque/trophy/etc. records as starter templates that load Fabric objects onto the normal canvas.
 
-### Files changed
-- `public/assets/editor/script.js`
-- `app/Http/Controllers/Editor/PublicQuoteExportController.php`
-- `app/Actions/Quotations/CreatePublicQuotationExport.php`
-- `PLANS.md`
+## Drag Boundary Fix Plan
 
-### Commands run
-- `php -l app/Http/Controllers/Editor/PublicQuoteExportController.php`
-- `php -l app/Actions/Quotations/CreatePublicQuotationExport.php`
-- `node --check public/assets/editor/script.js`
-- `npm run build`
-- `php artisan test --compact`
+- Keep object movement clamped only to the real rendered artboard.
+- Replace the current clamp that relies only on logical Fabric dimensions with a fresh rendered-artboard calculation:
+  - Read the live `canvasHolder`/Fabric wrapper `getBoundingClientRect()` during movement.
+  - Read current Fabric canvas width/height during movement.
+  - Convert rendered artboard size to current X/Y scale.
+  - Use the selected object's current bounding rect.
+  - Clamp object movement to `0..canvasWidth - objectWidth` and `0..canvasHeight - objectHeight`.
+- Recalculate on every move so template changes, orientation changes, zoom, and browser resize cannot leave stale bounds.
+- Keep guide snapping separate, then re-run the artboard clamp after snapping.
 
-### Manual testing
-- Exported a simple/default public quote PDF successfully.
-- Exported a loaded Traditional Wooden Boards / Straight Top template with wood/pattern background successfully.
-- Verified Laravel stored the generated PDF and preview image and returned `201`.
-- Confirmed duplicate export guard is present in the frontend path.
+## Risks
 
-### Remaining tradeoffs
-- The fastest path now uses JPEG for the PDF board preview, which is appropriate for opaque honour board quotation previews. PNG remains available for standalone image exports.
-- `jsPDF.addImage` for the logo is now the largest remaining local hotspot, around `345-430 ms`; caching avoids repeated network/decode cost, but jsPDF still has to embed the logo.
-- Multi-slide PDF export was not found in this public quote PDF flow, so multi-slide timing was not applicable here.
+- The worktree already contains many modified/untracked editor/category files. Changes must be narrow and must not revert existing work.
+- `public/assets/editor/script.js` appears to contain an older/parallel runtime copy. The served Blade shell loads `runtime.js`, so `script.js` will only be touched if verification proves it is still browser-facing.
+- Existing JS guard tests include prior expectations that plaque/medal panels exist; those expectations must be inverted for stabilization.
+- Browser testing depends on local app startup and seeded/template data availability.
+
+## Browser Test Checklist
+
+- Open Honour Board template.
+- Open Medal template.
+- Open Plaque template.
+- Open Trophy template.
+- Confirm removed product-specific settings are no longer visible.
+- Drag a selected object to left, center, right, top, and bottom of the visible artboard.
+- Drag to all four corners in landscape.
+- Switch to portrait and repeat drag-to-corners.
+- Resize browser and repeat drag-to-corners.
+- Confirm existing save/load still works.
+- Confirm no console errors.

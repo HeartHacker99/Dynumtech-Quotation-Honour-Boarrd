@@ -13,7 +13,12 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
+        $this->call(CategorySeeder::class);
         $this->call(HonourBoardTemplateSeeder::class);
+        $this->call(CategoryTemplateSeeder::class);
+        $this->call(MedalPrototypeTemplateSeeder::class);
+        $this->call(PlaquePrototypeTemplateSeeder::class);
+        $this->call(PublicCatalogTemplateSeeder::class);
         $this->call(QuotationWorkflowSeeder::class);
 
         User::query()->firstOrCreate(

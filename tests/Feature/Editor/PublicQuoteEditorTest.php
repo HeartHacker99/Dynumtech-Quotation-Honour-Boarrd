@@ -3,10 +3,18 @@
 namespace Tests\Feature\Editor;
 
 use App\Models\DeliveryOption;
+use App\Models\Category;
 use App\Models\ExportSetting;
 use App\Models\Quotation;
 use App\Models\Template;
 use App\Models\User;
+use Database\Seeders\CategorySeeder;
+use Database\Seeders\CategoryTemplateSeeder;
+use Database\Seeders\HonourBoardTemplateSeeder;
+use Database\Seeders\MedalPrototypeTemplateSeeder;
+use Database\Seeders\PublicCatalogTemplateSeeder;
+use Database\Seeders\PlaquePrototypeTemplateSeeder;
+use Illuminate\Support\Collection;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -19,6 +27,11 @@ class PublicQuoteEditorTest extends TestCase
 
     public function test_public_quote_editor_route_uses_public_editor_mode(): void
     {
+        $this->seed(CategorySeeder::class);
+        $this->seed(HonourBoardTemplateSeeder::class);
+        $this->seed(MedalPrototypeTemplateSeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+
         ExportSetting::current()->update([
             'mid_oak_finish_price' => 72.50,
             'dark_oak_finish_price' => 144.75,
@@ -29,19 +42,27 @@ class PublicQuoteEditorTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Editor/Index')
                 ->where('editorConfig.mode', 'public')
+                ->where('editorConfig.templateLibraryUrl', fn (string $url): bool => str_contains($url, 'category_slug=honour-boards'))
+                ->where('editorConfig.templateCategories', fn (Collection $categories): bool => $categories->keys()->all() === ['honour-boards', 'medals', 'plaque', 'trophies', 'awards'])
                 ->where('editorConfig.aiPlanUrl', route('editor.ai.plan'))
                 ->where('editorConfig.logoUrl', '/assets/editor/logo-transparent.png')
                 ->where('editorConfig.logoHref', route('quote-editor.index'))
                 ->where('editorConfig.stylesUrl', fn (string $url): bool => str_contains($url, '/assets/editor/style.css'))
                 ->where('editorConfig.scriptUrl', fn (string $url): bool => str_contains($url, '/assets/editor/runtime.js'))
                 ->where('editorConfig.exportSettings.optional_extras.darkOakFinish.price', 144.75)
-                ->where('editorConfig.exportSettings.finishPricing.0.key', 'light-oak')
+                ->where('editorConfig.exportSettings.finishPricing.0.key', 'clear')
                 ->where('editorConfig.exportSettings.finishPricing.0.price', 0)
                 ->where('editorConfig.exportSettings.finishPricing.0.included', true)
-                ->where('editorConfig.exportSettings.finishPricing.1.key', 'mid-oak')
-                ->where('editorConfig.exportSettings.finishPricing.1.price', 72.50)
-                ->where('editorConfig.exportSettings.finishPricing.2.key', 'dark-oak')
-                ->where('editorConfig.exportSettings.finishPricing.2.price', 144.75)
+                ->where('editorConfig.exportSettings.finishPricing.1.key', 'frosted-green-edge')
+                ->where('editorConfig.exportSettings.finishPricing.1.price', 0)
+                ->where('editorConfig.exportSettings.finishPricing.1.included', true)
+                ->where('editorConfig.exportSettings.finishPricing.2.key', 'light-oak')
+                ->where('editorConfig.exportSettings.finishPricing.2.price', 0)
+                ->where('editorConfig.exportSettings.finishPricing.2.included', true)
+                ->where('editorConfig.exportSettings.finishPricing.3.key', 'mid-oak')
+                ->where('editorConfig.exportSettings.finishPricing.3.price', 72.50)
+                ->where('editorConfig.exportSettings.finishPricing.4.key', 'dark-oak')
+                ->where('editorConfig.exportSettings.finishPricing.4.price', 144.75)
                 ->missing('editorConfig.exportSettings.optional_extras.bespokeArtwork')
                 ->missing('editorConfig.exportSettings.optional_extras.extraArtworkHour')
             );
@@ -200,6 +221,49 @@ class PublicQuoteEditorTest extends TestCase
         $this->assertSame(118.50, data_get($quotation->quote_payload, 'extras_total'));
     }
 
+    public function test_public_product_pdf_export_does_not_require_honour_board_fields(): void
+    {
+        Storage::fake('public');
+
+        $category = Category::query()->firstOrCreate(
+            ['slug' => 'medals'],
+            [
+                'name' => 'Medals',
+                'sort_order' => 1,
+                'is_active' => true,
+            ],
+        );
+
+        $template = Template::create([
+            'name' => 'QA Medal',
+            'category_id' => $category->id,
+            'is_global' => true,
+            'template_payload' => [
+                'version' => '5.3.0',
+                'objects' => [
+                    ['type' => 'textbox', 'name' => 'medal_title', 'text' => 'Award Title'],
+                ],
+            ],
+            'template_type' => 'medal',
+            'editor_mode' => 'flat_award_editor',
+            'visibility' => 'public',
+            'readiness_status' => 'production_ready',
+            'is_active' => true,
+            'pricing_data' => ['price' => 25.00],
+        ]);
+
+        $response = $this->post(route('quote-editor.export.pdf'), [
+            'template_id' => $template->id,
+            'customer_name' => 'Medal Client',
+            'customer_email' => 'medal@example.com',
+            'preview_image_data' => 'data:image/png;base64,'.base64_encode('preview-image'),
+            'pdf_file' => UploadedFile::fake()->create('medal-quote.pdf', 120, 'application/pdf'),
+        ]);
+
+        $response->assertCreated();
+        $this->assertSame('Medal Client', Quotation::query()->latest('id')->value('customer_name'));
+    }
+
     public function test_public_template_library_returns_backend_managed_optional_extra_prices(): void
     {
         ExportSetting::current()->update([
@@ -226,9 +290,90 @@ class PublicQuoteEditorTest extends TestCase
         $this->getJson(route('quote-editor.library.templates'))
             ->assertOk()
             ->assertJsonPath('data.0.board_size_key', '1200x1200')
+            ->assertJsonPath('data.0.category_slug', 'honour-boards')
             ->assertJsonPath('data.0.pricing_data.extras.midOakFinish.price', 35)
             ->assertJsonPath('data.0.pricing_data.extras.darkOakFinish.price', 189.25)
             ->assertJsonPath('data.0.pricing_data.extras.border.price', 99.1);
+    }
+
+    public function test_public_template_library_returns_only_public_medal_templates_for_the_medals_category(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(MedalPrototypeTemplateSeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+        $this->seed(CategoryTemplateSeeder::class);
+
+        $medals = Category::query()->where('slug', 'medals')->firstOrFail();
+
+        $this->getJson(route('quote-editor.library.templates', ['category_slug' => 'medals']))
+            ->assertOk()
+            ->assertJsonCount(3, 'data')
+            ->assertJsonPath('filters.category_slug', 'medals')
+            ->assertJsonPath('data.0.name', 'Round Medal')
+            ->assertJsonPath('data.1.name', 'Shield Medal')
+            ->assertJsonPath('data.2.name', 'Star Medal')
+            ->assertJsonMissing(['name' => 'Heritage Round Medal - Gold Finish'])
+            ->assertJsonMissing(['name' => 'Classic Silver Medal - 55mm'])
+            ->assertJsonMissing(['name' => 'Bronze Star Medal - 60mm']);
+
+        $this->getJson(route('quote-editor.library.templates'))
+            ->assertOk()
+            ->assertJsonMissing(['name' => 'Round Medal'])
+            ->assertJsonMissing(['name' => 'Shield Medal'])
+            ->assertJsonMissing(['name' => 'Star Medal']);
+    }
+
+    public function test_public_template_library_returns_only_public_plaque_templates(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+        $this->seed(PlaquePrototypeTemplateSeeder::class);
+
+        $response = $this->getJson(route('quote-editor.library.templates', ['category_slug' => 'plaque']));
+
+        $response->assertOk();
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('filters.category_slug', 'plaque');
+        $response->assertJsonPath('data.0.name', 'Classic Engraved Plaque');
+        $response->assertJsonPath('data.1.name', 'Modern Presentation Plaque');
+        $response->assertJsonMissing(['name' => 'Prototype Engraved Plaque']);
+        $response->assertJsonMissing(['name' => 'Prototype Plaque']);
+    }
+
+    public function test_public_template_library_returns_only_public_trophy_templates(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+        $this->seed(CategoryTemplateSeeder::class);
+
+        $response = $this->getJson(route('quote-editor.library.templates', ['category_slug' => 'trophies']));
+
+        $response->assertOk();
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('filters.category_slug', 'trophies');
+        $response->assertJsonPath('data.0.name', 'Classic Cup Trophy');
+        $response->assertJsonPath('data.1.name', 'Shield Champion Trophy');
+        $response->assertJsonMissing(['name' => 'Classic Cup Trophy - 150 x 360']);
+        $response->assertJsonMissing(['name' => 'Star Tower Trophy - 170 x 390']);
+        $response->assertJsonMissing(['name' => 'Football Hero Trophy - 160 x 340']);
+    }
+
+    public function test_public_template_library_returns_only_public_award_templates(): void
+    {
+        $this->seed(CategorySeeder::class);
+        $this->seed(PublicCatalogTemplateSeeder::class);
+        $this->seed(CategoryTemplateSeeder::class);
+
+        $response = $this->getJson(route('quote-editor.library.templates', ['category_slug' => 'awards']));
+
+        $response->assertOk();
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('filters.category_slug', 'awards');
+        $response->assertJsonPath('data.0.name', 'Crystal Prism Award');
+        $response->assertJsonPath('data.1.name', 'Prestige Star Award');
+        $response->assertJsonMissing(['name' => 'Crystal Column Award - 180 x 260']);
+        $response->assertJsonMissing(['name' => 'Glass Arch Award - 190 x 280']);
+        $response->assertJsonMissing(['name' => 'Acrylic Star Award - 160 x 240']);
     }
 
     public function test_public_pdf_export_uses_admin_updated_template_pricing(): void

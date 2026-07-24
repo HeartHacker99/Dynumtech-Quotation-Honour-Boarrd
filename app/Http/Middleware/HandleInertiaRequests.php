@@ -11,7 +11,7 @@ class HandleInertiaRequests extends Middleware
 {
     public function __construct(
         protected PublicAssetStorage $publicAssetStorage,
-        protected CustomizationManager $customizationManager,
+        protected ?CustomizationManager $customizationManager = null,
     ) {
     }
 
@@ -51,7 +51,7 @@ class HandleInertiaRequests extends Middleware
             'app' => [
                 'base_path' => $this->resolveAppBasePath($request),
             ],
-            'customization' => fn () => $this->customizationManager->resolve(),
+            'customization' => fn () => ($this->customizationManager ?? app(CustomizationManager::class))->resolve(),
             'auth' => [
                 'user' => $user ? [
                     'id' => $user->id,

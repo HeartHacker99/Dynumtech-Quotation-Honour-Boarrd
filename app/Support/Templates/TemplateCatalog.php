@@ -2,7 +2,6 @@
 
 namespace App\Support\Templates;
 
-use App\Support\Boards\BoardProfileNormalizer;
 use App\Models\Template;
 
 class TemplateCatalog
@@ -24,11 +23,6 @@ class TemplateCatalog
         'frosted-green-edge' => 'Frosted / Green Edge',
     ];
 
-    public function __construct(
-        protected TemplatePricingData $templatePricingData,
-    ) {
-    }
-
     /**
      * @return array<int, array<string, mixed>>
      */
@@ -38,7 +32,7 @@ class TemplateCatalog
             ->whereNotNull('board_type_key')
             ->whereNotNull('board_style_key')
             ->ordered()
-            ->get(['board_type_key', 'board_style_key', 'default_finish_key', 'pricing_data']);
+            ->get(['board_type_key', 'board_style_key', 'default_finish_key']);
 
         $boardTypes = [];
 
@@ -59,28 +53,17 @@ class TemplateCatalog
                 ];
             }
 
-            $pricingData = $this->templatePricingData->normalize($template->pricing_data);
-            $pricingForm = $this->templatePricingData->toFormData($pricingData);
-
             $boardTypes[$boardTypeKey]['styles'][$styleKey] = [
                 'key' => $styleKey,
                 'label' => $this->styleLabels[$styleKey] ?? $this->humanize($styleKey),
                 'default_finish_key' => (string) ($template->default_finish_key ?? ''),
-                'pricing_form_defaults' => $pricingForm,
             ];
-
-            foreach (array_keys(is_array($pricingData['sizes_by_finish'] ?? null) ? $pricingData['sizes_by_finish'] : []) as $finishKey) {
-                $boardTypes[$boardTypeKey]['finishes'][$finishKey] = [
-                    'key' => (string) $finishKey,
-                    'label' => $this->finishLabel((string) $finishKey, $pricingData),
-                ];
-            }
 
             if ($template->default_finish_key) {
                 $finishKey = (string) $template->default_finish_key;
                 $boardTypes[$boardTypeKey]['finishes'][$finishKey] = [
                     'key' => $finishKey,
-                    'label' => $this->finishLabel($finishKey, $pricingData),
+                    'label' => $this->finishLabels[$finishKey] ?? $this->humanize($finishKey),
                 ];
             }
         }
@@ -96,11 +79,6 @@ class TemplateCatalog
             ->all();
     }
 
-    protected function finishLabel(string $finishKey, array $pricingData): string
-    {
-        return (string) ($pricingData['finishes'][$finishKey]['name'] ?? $this->finishLabels[$finishKey] ?? $this->humanize($finishKey));
-    }
-
     protected function humanize(string $value): string
     {
         return str($value)
@@ -111,12 +89,6 @@ class TemplateCatalog
 
     protected function canonicalStyleKey(string $value): string
     {
-        $normalized = BoardProfileNormalizer::normalize($value);
-
-        if (is_string($normalized) && $normalized !== '') {
-            return $normalized;
-        }
-
         return str($value)
             ->lower()
             ->replace(['_', ' '], '-')

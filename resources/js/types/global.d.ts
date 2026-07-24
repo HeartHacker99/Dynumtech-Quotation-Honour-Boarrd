@@ -39,3 +39,6 @@ declare module 'vue' {
         $headManager: ReturnType<typeof createHeadManager>;
     }
 }
+
+declare module 'three';
+declare module 'three/examples/jsm/controls/OrbitControls.js';

@@ -16,12 +16,20 @@ class CalculateQuotationTotals
     public function handle(array $attributes, ?Template $template, ?DeliveryOption $deliveryOption): array
     {
         $incomingPayload = is_array($attributes['quote_payload'] ?? null) ? $attributes['quote_payload'] : [];
+        $selectedSizeKey = (string) ($attributes['size_key'] ?? '');
+        $selectedFinishKey = (string) ($attributes['finish_key'] ?? $template?->default_finish_key ?? '');
+        $variantTemplate = $this->resolveVariantTemplate(
+            $template,
+            (string) ($attributes['board_type_key'] ?? $template?->board_type_key ?? ''),
+            (string) ($attributes['board_style_key'] ?? $template?->board_style_key ?? ''),
+            $selectedFinishKey,
+            $selectedSizeKey,
+        );
         $pricingData = ExportSetting::current()->applyOptionalExtraPricingToPricingData(
-            is_array($template?->pricing_data) ? $template->pricing_data : [],
+            is_array($variantTemplate?->pricing_data) ? $variantTemplate->pricing_data : [],
         );
         $finishPricing = new BoardFinishPricing();
-        $selectedFinishKey = (string) ($attributes['finish_key'] ?? $template?->default_finish_key ?? '');
-        $sizeKey = (string) ($attributes['size_key'] ?? '');
+        $sizeKey = $selectedSizeKey;
         $extras = is_array($attributes['extras'] ?? null) ? $attributes['extras'] : [];
         $normalizedSelection = $finishPricing->normalizeSelection($selectedFinishKey, $extras);
         $extras = $normalizedSelection['extras'];
@@ -32,10 +40,14 @@ class CalculateQuotationTotals
 
         $sizes = $this->resolveSizes($pricingData, $finishKey, $finishPricing);
         $size = $sizeKey !== '' ? ($sizes[$sizeKey] ?? null) : null;
+        $variantSize = $this->buildVariantSizePayload($variantTemplate);
+        if ($variantSize !== null && $variantTemplate?->variant_size_key === $sizeKey) {
+            $size = $variantSize;
+        }
 
         $incomingSize = is_array($incomingPayload['size'] ?? null) ? $incomingPayload['size'] : null;
         $resolvedSize = is_array($size) ? $size : $incomingSize;
-        $calculatedBaseTotal = is_numeric($size['price'] ?? null) ? round((float) $size['price'], 2) : null;
+        $calculatedBaseTotal = is_numeric($resolvedSize['price'] ?? null) ? round((float) $resolvedSize['price'], 2) : null;
         $baseTotal = $this->resolveMoneyValue([
             $attributes['base_total'] ?? null,
             $incomingPayload['base_total'] ?? null,
@@ -194,5 +206,54 @@ class CalculateQuotationTotals
         }
 
         return round($default, 2);
+    }
+
+    protected function resolveVariantTemplate(
+        ?Template $template,
+        string $boardTypeKey,
+        string $boardStyleKey,
+        string $finishKey,
+        string $sizeKey,
+    ): ?Template {
+        if ($template !== null
+            && $template->board_type_key === $boardTypeKey
+            && $template->board_style_key === $boardStyleKey
+            && (string) $template->default_finish_key === $finishKey
+            && (string) $template->variant_size_key === $sizeKey) {
+            return $template;
+        }
+
+        if ($boardTypeKey === '' || $boardStyleKey === '' || $sizeKey === '') {
+            return $template;
+        }
+
+        return Template::query()
+            ->where('board_type_key', $boardTypeKey)
+            ->where('board_style_key', $boardStyleKey)
+            ->where('default_finish_key', $finishKey !== '' ? $finishKey : null)
+            ->where('variant_size_key', $sizeKey)
+            ->first() ?? $template;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function buildVariantSizePayload(?Template $template): ?array
+    {
+        if (! $template || ! $template->variant_size_key || ! $template->variant_size_label) {
+            return null;
+        }
+
+        if ($template->price_on_application) {
+            return [
+                'label' => $template->variant_size_label,
+                'price' => 'POA',
+            ];
+        }
+
+        return [
+            'label' => $template->variant_size_label,
+            'price' => $template->price !== null ? round((float) $template->price, 2) : null,
+        ];
     }
 }

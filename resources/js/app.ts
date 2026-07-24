@@ -7,13 +7,14 @@ import { initializeTheme } from '@/composables/useAppearance';
 import { applyCustomizationDocumentState } from '@/composables/useAppCustomization';
 
 const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
+const pages = import.meta.glob<DefineComponent>('./pages/**/*.vue');
 
 createInertiaApp({
     title: (title) => (title ? `${title} - ${appName}` : appName),
     resolve: (name) =>
         resolvePageComponent(
             `./pages/${name}.vue`,
-            import.meta.glob<DefineComponent>('./pages/**/*.vue'),
+            pages,
         ),
     setup({ el, App, props, plugin }) {
         applyCustomizationDocumentState(

@@ -9,10 +9,11 @@ use App\Actions\Templates\UpsertTemplate;
 use App\Http\Requests\ReorderTemplatesRequest;
 use App\Http\Requests\StoreTemplateRequest;
 use App\Http\Requests\UpdateTemplateRequest;
+use App\Models\Category;
 use App\Models\Template;
 use App\Models\User;
 use App\Support\Templates\TemplateCatalog;
-use App\Support\Templates\TemplatePricingData;
+use App\Support\Templates\TemplateCategorySchema;
 use Illuminate\Http\Request;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Validation\Rule;
@@ -23,7 +24,7 @@ class TemplateController extends Controller
 {
     public function __construct(
         protected TemplateCatalog $templateCatalog,
-        protected TemplatePricingData $templatePricingData,
+        protected TemplateCategorySchema $templateCategorySchema,
     ) {
     }
 
@@ -41,21 +42,13 @@ class TemplateController extends Controller
             'search' => ['nullable', 'string', 'max:255'],
             'scope' => ['nullable', Rule::in($allowedScopes)],
             'user_id' => ['nullable', 'integer', Rule::exists(User::class, 'id')],
+            'category_slug' => ['nullable', Rule::exists(Category::class, 'slug')],
         ]);
 
         $scope = $filters['scope'] ?? 'all';
-        $hasHonourBoardTemplates = Template::query()
-            ->whereNotNull('board_type_key')
-            ->whereNotNull('board_style_key')
-            ->exists();
-
         $templates = Template::query()
-            ->with(['user:id,name', 'creator:id,name'])
+            ->with(['user:id,name', 'creator:id,name', 'category:id,name,slug,icon'])
             ->visibleTo($user)
-            ->when(
-                $hasHonourBoardTemplates,
-                fn ($query) => $query->whereNotNull('board_type_key')->whereNotNull('board_style_key'),
-            )
             ->when($filters['search'] ?? null, function ($query, string $search): void {
                 $query->where(function ($builder) use ($search): void {
                     $builder
@@ -82,19 +75,44 @@ class TemplateController extends Controller
                     });
                 }
             )
+            ->when(
+                ! empty($filters['category_slug']),
+                fn ($query) => $query->forCategorySlug($filters['category_slug']),
+            )
             ->ordered()
             ->paginate(12)
             ->through(fn (Template $template): array => [
                 'id' => $template->id,
                 'name' => $template->name,
                 'description' => $template->description,
+                'category_id' => $template->category_id,
+                'category_name' => $template->category?->name,
+                'category_slug' => $template->category?->slug,
+                'category_icon' => $template->category?->icon,
                 'is_global' => $template->is_global,
                 'order_column' => $template->order_column,
                 'thumbnail_path' => $template->thumbnail_path,
                 'thumbnail_url' => $template->thumbnailUrl(),
                 'board_type_key' => $template->board_type_key,
                 'board_style_key' => $template->board_style_key,
+                'board_size_key' => $template->board_size_key,
+                'category_data' => $template->category_data,
+                'template_payload' => $template->template_payload,
+                'template_type' => $template->template_type,
+                'editor_mode' => $template->editor_mode,
+                'visibility' => $template->visibility,
+                'readiness_status' => $template->readiness_status,
+                'is_active' => $template->is_active,
+                'editable_zones' => $template->editable_zones,
+                'template_schema' => $template->template_schema,
+                'product_options' => $template->product_options,
+                'width_mm' => $template->width_mm,
+                'height_mm' => $template->height_mm,
+                'variant_size_key' => $template->variant_size_key,
+                'variant_size_label' => $template->variant_size_label,
                 'default_finish_key' => $template->default_finish_key,
+                'price' => $template->price !== null ? (float) $template->price : null,
+                'price_on_application' => $template->price_on_application,
                 'pricing_data' => $template->pricing_data,
                 'owner_name' => $template->is_global
                     ? ($template->creator?->name ?? 'Super Admin')
@@ -115,11 +133,14 @@ class TemplateController extends Controller
                 'search' => $filters['search'] ?? '',
                 'scope' => $scope,
                 'user_id' => $filters['user_id'] ?? null,
+                'category_slug' => $filters['category_slug'] ?? '',
             ],
             'scopeOptions' => $allowedScopes,
+            'categories' => $this->categoryOptions(),
             'users' => $this->userOptions($user),
             'templates' => $templates,
             'isSuperAdmin' => $user->is_super_admin,
+            'categorySchema' => $this->templateCategorySchema->definitions(),
         ]);
     }
     public function create(Request $request): Response
@@ -130,6 +151,8 @@ class TemplateController extends Controller
             'isSuperAdmin' => $request->user()->is_super_admin,
             'editorLaunchUrl' => route('editor.templates.create'),
             'templateCatalog' => $this->templateCatalog->options(),
+            'categories' => $this->categoryOptions(),
+            'categorySchema' => $this->templateCategorySchema->definitions(),
         ]);
     }
 
@@ -148,18 +171,38 @@ class TemplateController extends Controller
             'isSuperAdmin' => $request->user()->is_super_admin,
             'editorLaunchUrl' => route('editor.templates.edit', $template),
             'templateCatalog' => $this->templateCatalog->options(),
+            'categories' => $this->categoryOptions(),
+            'categorySchema' => $this->templateCategorySchema->definitions(),
             'templateRecord' => [
                 'id' => $template->id,
                 'name' => $template->name,
                 'description' => $template->description,
+                'category_id' => $template->category_id,
+                'category_name' => $template->category?->name,
+                'category_slug' => $template->category?->slug,
                 'is_global' => $template->is_global,
                 'thumbnail_path' => $template->thumbnail_path,
                 'thumbnail_url' => $template->thumbnailUrl(),
                 'board_type_key' => $template->board_type_key,
                 'board_style_key' => $template->board_style_key,
+                'category_data' => $template->category_data,
+                'template_payload' => $template->template_payload,
+                'template_type' => $template->template_type,
+                'editor_mode' => $template->editor_mode,
+                'visibility' => $template->visibility,
+                'readiness_status' => $template->readiness_status,
+                'is_active' => $template->is_active,
+                'editable_zones' => $template->editable_zones,
+                'template_schema' => $template->template_schema,
+                'product_options' => $template->product_options,
+                'width_mm' => $template->width_mm,
+                'height_mm' => $template->height_mm,
+                'variant_size_key' => $template->variant_size_key,
+                'variant_size_label' => $template->variant_size_label,
                 'default_finish_key' => $template->default_finish_key,
+                'price' => $template->price !== null ? (float) $template->price : null,
+                'price_on_application' => $template->price_on_application,
                 'pricing_data' => $template->pricing_data,
-                'pricing_form' => $this->templatePricingData->toFormData($template->pricing_data),
             ],
         ]);
     }
@@ -287,6 +330,24 @@ class TemplateController extends Controller
             ->map(fn (User $listedUser): array => [
                 'id' => $listedUser->id,
                 'name' => $listedUser->name,
+            ])
+            ->all();
+    }
+
+    /**
+     * @return array<int, array{id: int, name: string, slug: string, icon: string|null}>
+     */
+    protected function categoryOptions(): array
+    {
+        return Category::query()
+            ->active()
+            ->ordered()
+            ->get(['id', 'name', 'slug', 'icon'])
+            ->map(fn (Category $category): array => [
+                'id' => $category->id,
+                'name' => $category->name,
+                'slug' => $category->slug,
+                'icon' => $category->icon,
             ])
             ->all();
     }

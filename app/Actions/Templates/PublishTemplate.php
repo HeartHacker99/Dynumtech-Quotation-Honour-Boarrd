@@ -2,19 +2,22 @@
 
 namespace App\Actions\Templates;
 
+use App\Models\Category;
 use App\Models\Template;
 use App\Models\User;
 use App\Support\Storage\PublicAssetStorage;
+use App\Support\Templates\TemplateCategorySchema;
 use App\Support\Templates\TemplatePayloadOptimizer;
-use App\Support\Templates\TemplatePricingData;
+use App\Support\Templates\TemplateVariantData;
 use Illuminate\Support\Facades\DB;
 
 class PublishTemplate
 {
     public function __construct(
         protected PublicAssetStorage $publicAssetStorage,
-        protected TemplatePricingData $templatePricingData,
         protected TemplatePayloadOptimizer $templatePayloadOptimizer,
+        protected TemplateVariantData $templateVariantData,
+        protected TemplateCategorySchema $templateCategorySchema,
     ) {}
 
     /**
@@ -25,18 +28,20 @@ class PublishTemplate
         $template ??= new Template;
 
         return DB::transaction(function () use ($attributes, $user, $template): Template {
-            $attributes['board_size_key'] = $this->normalizeBoardKey(
-                $attributes['board_size_key'] ?? ($template->board_size_key ?? null),
-            );
             $thumbnailData = $attributes['thumbnail_data'] ?? null;
 
             unset($attributes['thumbnail_data']);
+
+            $attributes['category_id'] = $attributes['category_id'] ?? Category::query()
+                ->where('slug', 'honour-boards')
+                ->value('id');
 
             $attributes['template_payload'] = is_string($attributes['template_payload'])
                 ? json_decode($attributes['template_payload'], true, 512, JSON_THROW_ON_ERROR)
                 : $attributes['template_payload'];
             $attributes['template_payload'] = $this->templatePayloadOptimizer->optimize($attributes['template_payload']);
-            $attributes['pricing_data'] = $this->templatePricingData->normalize($attributes['pricing_data'] ?? $template->pricing_data);
+            $attributes = $this->templateVariantData->normalize($attributes, $template);
+            $attributes = $this->templateCategorySchema->normalizeTemplateAttributes($attributes, $template);
 
             $template = $template->exists
                 ? $template
@@ -64,9 +69,18 @@ class PublishTemplate
      */
     protected function resolveTemplateVariant(array $attributes, User $user, Template $template): Template
     {
+        $categoryId = isset($attributes['category_id']) && is_numeric($attributes['category_id'])
+            ? (int) $attributes['category_id']
+            : null;
+
+        if (! $this->templateCategorySchema->isHonourBoardCategory($categoryId)) {
+            return $template;
+        }
+
         $boardTypeKey = $this->normalizeBoardKey($attributes['board_type_key'] ?? null);
         $boardStyleKey = $this->normalizeBoardKey($attributes['board_style_key'] ?? null);
-        $boardSizeKey = $this->normalizeBoardKey($attributes['board_size_key'] ?? null);
+        $finishKey = $this->normalizeBoardKey($attributes['default_finish_key'] ?? null);
+        $boardSizeKey = $this->normalizeBoardKey($attributes['variant_size_key'] ?? $attributes['board_size_key'] ?? null);
 
         if ($boardTypeKey === null || $boardStyleKey === null || $boardSizeKey === null) {
             return $template;
@@ -74,7 +88,7 @@ class PublishTemplate
 
         $scopeTemplate = $template->exists ? $template : null;
 
-        $query = Template::query()->forBoardVariant($boardTypeKey, $boardStyleKey, $boardSizeKey);
+        $query = Template::query()->forBoardVariant($boardTypeKey, $boardStyleKey, $finishKey, $boardSizeKey);
 
         if (($scopeTemplate?->is_global ?? $user->is_super_admin) === true) {
             $query->where('is_global', true)->whereNull('user_id');
@@ -90,7 +104,7 @@ class PublishTemplate
             return $matchedVariant;
         }
 
-        if (! $template->exists || $this->matchesVariantIdentity($template, $boardTypeKey, $boardStyleKey, $boardSizeKey)) {
+        if (! $template->exists || $this->matchesVariantIdentity($template, $boardTypeKey, $boardStyleKey, $finishKey, $boardSizeKey)) {
             return $template;
         }
 
@@ -127,11 +141,13 @@ class PublishTemplate
         Template $template,
         string $boardTypeKey,
         string $boardStyleKey,
+        ?string $finishKey,
         string $boardSizeKey,
     ): bool {
         return $template->board_type_key === $boardTypeKey
             && $template->board_style_key === $boardStyleKey
-            && $template->board_size_key === $boardSizeKey;
+            && $template->default_finish_key === $finishKey
+            && $template->variant_size_key === $boardSizeKey;
     }
 
     protected function normalizeBoardKey(mixed $value): ?string

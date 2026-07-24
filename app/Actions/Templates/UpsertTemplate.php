@@ -2,11 +2,13 @@
 
 namespace App\Actions\Templates;
 
+use App\Models\Category;
 use App\Models\Template;
 use App\Models\User;
 use App\Support\Storage\PublicAssetStorage;
+use App\Support\Templates\TemplateCategorySchema;
 use App\Support\Templates\TemplatePayloadOptimizer;
-use App\Support\Templates\TemplatePricingData;
+use App\Support\Templates\TemplateVariantData;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 
@@ -14,8 +16,9 @@ class UpsertTemplate
 {
     public function __construct(
         protected PublicAssetStorage $publicAssetStorage,
-        protected TemplatePricingData $templatePricingData,
         protected TemplatePayloadOptimizer $templatePayloadOptimizer,
+        protected TemplateVariantData $templateVariantData,
+        protected TemplateCategorySchema $templateCategorySchema,
     ) {
     }
 
@@ -29,13 +32,12 @@ class UpsertTemplate
         return DB::transaction(function () use ($attributes, $actor, $template): Template {
             $thumbnail = $attributes['thumbnail'] ?? null;
             $removeThumbnail = (bool) ($attributes['remove_thumbnail'] ?? false);
-            $pricingForm = is_array($attributes['pricing_form'] ?? null) ? $attributes['pricing_form'] : null;
 
             unset($attributes['thumbnail'], $attributes['remove_thumbnail'], $attributes['pricing_form']);
 
-            $attributes['board_size_key'] = $this->normalizeBoardSizeKey(
-                $attributes['board_size_key'] ?? ($template->board_size_key ?? null),
-            );
+            $attributes['category_id'] = $attributes['category_id'] ?? Category::query()
+                ->where('slug', 'honour-boards')
+                ->value('id');
 
             if (array_key_exists('template_payload', $attributes)) {
                 $attributes['template_payload'] = blank($attributes['template_payload'])
@@ -51,16 +53,8 @@ class UpsertTemplate
                 $attributes['template_payload'] = $template->template_payload;
             }
 
-            if (array_key_exists('pricing_data', $attributes)) {
-                $attributes['pricing_data'] = $this->templatePricingData->normalize($attributes['pricing_data']);
-            } elseif ($template->exists) {
-                $attributes['pricing_data'] = $template->pricing_data;
-            }
-
-            $attributes['pricing_data'] = $this->templatePricingData->mergeFormData(
-                $attributes['pricing_data'] ?? ($template->pricing_data ?? null),
-                $pricingForm,
-            );
+            $attributes = $this->templateVariantData->normalize($attributes, $template);
+            $attributes = $this->templateCategorySchema->normalizeTemplateAttributes($attributes, $template);
 
             if (! $template->exists) {
                 $attributes['is_global'] = $actor->is_super_admin;
@@ -93,12 +87,4 @@ class UpsertTemplate
             return $template->refresh();
         });
     }
-
-    protected function normalizeBoardSizeKey(mixed $value): ?string
-    {
-        $normalized = trim((string) ($value ?? ''));
-
-        return $normalized !== '' ? $normalized : null;
-    }
 }
-
